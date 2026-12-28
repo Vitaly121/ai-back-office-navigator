@@ -55,6 +55,8 @@ function fixture(mode='demo'){
  let g=fixture();g.el.gateDialog.showModal=()=>{g.el.gateDialog.open=true};g.el.gateDialog.close=()=>{g.el.gateDialog.open=false};g.run('startGuest()');assert.equal(g.el.app.hidden,false);
  g.functions.forEach(e=>e.checked=['finance','procurement','legal'].includes(e.value));g.el.diagnosticForm.requestSubmit();assert.equal((g.el.diagnosticOut.innerHTML.match(/class="result-card"/g)||[]).length,1);assert.match(g.el.diagnosticOut.innerHTML,/data-gate/);
  g.run('setTab("calc")');assert.equal(g.el.gateDialog.open,true);assert.equal(g.run('currentTab'),'diagnosis');await g.demoEnter();assert.equal(g.el.gateDialog.open,false);assert.equal(g.run('currentTab'),'calc');assert.equal((g.el.diagnosticOut.innerHTML.match(/class="result-card"/g)||[]).length,3);
+ // с капчей форма остаётся на странице, а не в окне
+ {let k=fixture();k.el.gateDialog.showModal=()=>{throw Error('окно')};let seen=0;k.el.access.scrollIntoView=()=>{seen++};k.run('cfg.captcha="key";startGuest();setTab("calc")');assert.equal(seen,1);assert.equal(k.el.landing.hidden,false);assert.equal(k.run('wantTab'),'calc')}
  // ответы меняют подбор: при плохих условиях предлагаются операции, которым не нужны данные и среда
  const pickIds=v=>g.run('pick(["finance","procurement","hr","legal","service"],Object.fromEntries(QUIZ.map(q=>[q[0],'+v+']))).map(s=>s.id).join()');assert(pickIds(0)!==pickIds(2),pickIds(0)+' = '+pickIds(2));assert.match(pickIds(0),/rfq/);
  assert.equal(g.run('levelOf(30)[2]+levelOf(31)[2]+levelOf(61)[2]'),'МиниСтартВнедрение');

@@ -1,9 +1,10 @@
 """Portable pilot backend: run only on a trusted local machine or behind reviewed HTTPS proxy."""
-import argparse, contextlib, csv, datetime, getpass, hashlib, hmac, json, math, os, re, secrets, sqlite3, sys, threading, time
+import argparse, contextlib, csv, datetime, functools, getpass, hashlib, hmac, ipaddress, json, math, os, re, secrets, sqlite3, sys, threading, time
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+import integrations
 
 ROOT = Path(__file__).resolve().parent
 LIMIT = 8192
@@ -65,7 +66,7 @@ def init_db(path):
     fd=os.open(path,os.O_CREAT|os.O_WRONLY,0o600); os.close(fd)
     os.chmod(path,0o600)
     with connect(path) as db:
-        db.executescript(SCHEMA)
+        db.executescript(SCHEMA);db.executescript(integrations.SCHEMA)
         have={row[1] for row in db.execute("PRAGMA table_info(requests)")}
         if "score" not in have:db.execute("ALTER TABLE requests ADD COLUMN score INTEGER")
         for col in ("case_text","calc_text"):
@@ -139,6 +140,20 @@ NO_USER=pw_hash("нет такого сотрудника")
 def add_staff(db,login,display,password):
     if not re.fullmatch(r"[A-Za-z0-9._-]{3,48}",login) or not 1<=len(display.strip())<=60 or not 12<=len(password)<=256:raise ValueError("Логин: 3–48 латинских букв и цифр. Пароль: от 12 символов.")
     db.execute("INSERT INTO staff(login,display,pw) VALUES(?,?,?)",(login,display.strip(),pw_hash(password)))
+
+def points(role,has_request,score,timing,calc,case):
+    """То же правило, что в разделе «Заявки» (функция points на странице). Меняйте оба места."""
+    n=(30 if has_request else 0)+(15 if role in ("Руководитель компании","Финансы") else 5)
+    if has_request:
+        if score is not None:n+=15 if score>60 else 8 if score>30 else 2
+        n+={"В ближайший месяц":20,"В течение квартала":12,"Позже":4}.get(timing,0)+(10 if calc else 0)+(10 if case else 0)
+    return min(100,n)
+
+def load_request(db,request_id):
+    r=db.execute("SELECT r.id,r.interest,r.score,r.timing,r.case_text,r.calc_text,l.company,l.email,l.role FROM requests r JOIN leads l ON l.id=r.lead_id WHERE r.id=?",(request_id,)).fetchone()
+    if not r:return None
+    n=points(r[8],True,r[2],r[3],r[5],r[4])
+    return {"id":r[0],"interest":r[1],"timing":r[3],"company":r[6],"email":r[7],"points":n,"heat":"горячий" if n>=70 else "тёплый" if n>=40 else "холодный"}
 
 def team_leads(db):
     out=[]
@@ -254,8 +269,16 @@ def make_handler(config):
         def log_message(self, fmt, *args):
             # No contact details, IP address or raw request URI in logs.
             return
+        def client_ip(self):
+            # за своим прокси берём адрес, который дописал он сам: последний в списке
+            if config.behind_proxy:
+                last=self.headers.get("X-Forwarded-For","").split(",")[-1].strip()
+                try:return str(ipaddress.ip_address(last))
+                except ValueError:pass
+            return self.client_address[0]
         def common(self):
-            self.send_header("Content-Security-Policy","default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+            cap=" "+integrations.CAPTCHA_HOST if config.live and config.links.captcha else ""
+            self.send_header("Content-Security-Policy","default-src 'none'; script-src 'unsafe-inline'"+cap+"; style-src 'unsafe-inline'; connect-src 'self'"+cap+"; img-src 'self' data:"+cap+"; frame-src"+(cap or " 'none'")+"; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
             self.send_header("X-Content-Type-Options","nosniff")
             self.send_header("Referrer-Policy","no-referrer")
             self.send_header("X-Frame-Options","DENY")
@@ -296,7 +319,7 @@ def make_handler(config):
             body=self.json_body();action=path.rsplit("/",1)[1]
             with connect(config.db) as db:
                 if action=="login":
-                    ip=self.client_address[0]
+                    ip=self.client_ip()
                     with HITS_LOCK:
                         recent=[t for t in LOGIN_HITS.get(ip,[]) if now-t<300]
                         if len(LOGIN_HITS)>10000:LOGIN_HITS.clear()
@@ -333,7 +356,7 @@ def make_handler(config):
                 self.end_headers();self.wfile.write(html)
             elif path=="/api/config":
                 self.respond(200,{"mode":"live" if config.live else "demo",
-                                  "privacy_text":config.privacy_text,"privacy_url":config.privacy_url})
+                                  "privacy_text":config.privacy_text,"privacy_url":config.privacy_url,"captcha":config.links.captcha_site if config.live else ""})
             elif path=="/api/session":
                 with connect(config.db) as db:
                     self.respond(200,{"ok":bool(self.get_lead(db))})
@@ -341,7 +364,7 @@ def make_handler(config):
                 with connect(config.db) as db:
                     who=self.get_staff(db)
                     if who is None:self.respond(401,{"error":"Войдите в систему."})
-                    else:self.respond(200,{"me":who,"staff":[r[0] for r in db.execute("SELECT display FROM staff ORDER BY display")],"leads":team_leads(db)})
+                    else:self.respond(200,{"me":who,"staff":[r[0] for r in db.execute("SELECT display FROM staff ORDER BY display")],"leads":team_leads(db),"troubles":integrations.troubles(db)})
             else:self.respond(404,{"error":"Страница не найдена."})
         def do_POST(self):
             try:
@@ -351,12 +374,13 @@ def make_handler(config):
                 if not config.live:raise Problem(403,"Демонстрационный режим: данные не собираются.")
                 now=int(time.time())
                 if team:return self.team(path,now)
-                if path!="/api/logout" and not allowed(self.client_address[0],now):raise Problem(429,"Слишком много запросов. Повторите через 10 минут.")
+                if path!="/api/logout" and not allowed(self.client_ip(),now):raise Problem(429,"Слишком много запросов. Повторите через 10 минут.")
                 body=self.json_body()
                 if path=="/api/lead":
                     if body.get("consent") is not True:raise Problem(400,"Необходимо согласие.")
                     name,company,email,role=clean(body.get("name"),120),clean(body.get("company"),150),clean(body.get("email"),254),clean(body.get("role"),60)
                     if not EMAIL.fullmatch(email) or role not in ROLES:raise Problem(400,"Проверьте email и роль.")
+                    if not integrations.human(config.links,body.get("captcha"),self.client_ip()):raise Problem(403,"Подтвердите, что вы не робот, и отправьте форму ещё раз.")
                     token=secrets.token_urlsafe(32)
                     old=self.token()
                     with connect(config.db) as db:
@@ -376,10 +400,12 @@ def make_handler(config):
                     with connect(config.db) as db:
                         lead=self.get_lead(db)
                         if lead is None:raise Problem(401,"Сначала откройте доступ.")
-                        db.execute("INSERT INTO requests(lead_id,created,interest,consent_version,consent,score,scenarios,case_text,calc_text,timing,comment,answers) VALUES (?,?,?,?,1,?,?,?,?,?,?,?)",(lead,now,interest,config.consent_version,score,scenarios,case,calc,timing,comment,marks))
+                        made=db.execute("INSERT INTO requests(lead_id,created,interest,consent_version,consent,score,scenarios,case_text,calc_text,timing,comment,answers) VALUES (?,?,?,?,1,?,?,?,?,?,?,?)",(lead,now,interest,config.consent_version,score,scenarios,case,calc,timing,comment,marks)).lastrowid
+                        integrations.enqueue(db,config.links,made,now)
                         if phone:db.execute("UPDATE leads SET phone=? WHERE id=?",(phone,lead))
                         # новая заявка возвращает контакт в работу, но не сдвигает назад тех, с кем уже договорились о встрече
                         db.execute("UPDATE leads SET stage='request',next_text='Связаться и предложить время встречи',next_date=?,top=CASE top WHEN 'new' THEN 'request' ELSE top END WHERE id=? AND stage IN ('new','later','lost')",(datetime.date.today().isoformat(),lead))
+                    config.wake.set()
                     self.respond(201,{"ok":True})
                 else:
                     token=self.token()
@@ -410,6 +436,9 @@ def main():
     serve.add_argument("--privacy-text",default=os.getenv("AI_FUNNEL_PRIVACY_TEXT",""))
     serve.add_argument("--privacy-url",default=os.getenv("AI_FUNNEL_PRIVACY_URL",""))
     serve.add_argument("--consent-version",default=os.getenv("AI_FUNNEL_CONSENT_VERSION",""))
+    serve.add_argument("--behind-proxy",action="store_true",help="Take visitor address from X-Forwarded-For set by your own reverse proxy")
+    check=sub.add_parser("check",help="Check mail, CRM and captcha settings; sends one test mail to duty address");check.add_argument("--origin",default="")
+    retry=sub.add_parser("retry",help="Queue failed deliveries again")
     export=sub.add_parser("export");export.add_argument("destination",type=Path)
     purge=sub.add_parser("purge");purge.add_argument("--days",type=int,required=True)
     staff=sub.add_parser("add-staff",help="Create an employee account for the leads workspace");staff.add_argument("login");staff.add_argument("display")
@@ -417,6 +446,9 @@ def main():
     delete=sub.add_parser("delete");delete.add_argument("--id",type=int,required=True)
     args=parser.parse_args()
     args.db=args.db.expanduser().resolve()
+    try:args.links=integrations.Settings()
+    except ValueError:parser.error("AI_FUNNEL_SMTP_PORT должен быть числом.")
+    args.wake=threading.Event()
     if args.command=="serve":
         args.origin=args.origin or "http://127.0.0.1:"+str(args.port)
         args.secure=args.origin.startswith("https://")
@@ -426,7 +458,9 @@ def main():
             privacy=urlsplit(args.privacy_url)
             if privacy.scheme!="https" or not privacy.hostname or privacy.username or privacy.password:parser.error("Privacy URL must be approved HTTPS page.")
             args.origin=args.origin.rstrip("/")
-        if args.live:init_db(args.db)
+            if args.links.problems():parser.error(" ".join(args.links.problems()))
+            init_db(args.db)
+            integrations.start(functools.partial(connect,args.db),args.links,args.origin,load_request,args.wake)
         # demo need not persist any data, even GET /api/session
         if not args.live:
             class DemoHandler(make_handler(args)):
@@ -440,6 +474,9 @@ def main():
         try:server.serve_forever()
         except KeyboardInterrupt:pass
         finally:server.server_close()
+    elif args.command=="check":
+        if args.links.problems():parser.error(" ".join(args.links.problems()))
+        sys.exit(0 if integrations.check(args.links,args.origin or "адрес не указан") else 1)
     elif args.command=="add-staff":
         password=getpass.getpass("Пароль (от 12 символов): ")
         if password!=getpass.getpass("Повторите пароль: "):parser.error("Пароли различаются.")
@@ -464,6 +501,8 @@ def main():
             print("Export complete.")
         elif args.command=="remove-staff":
             with connect(args.db) as db:print("Удалено:",db.execute("DELETE FROM staff WHERE login=?",(args.login,)).rowcount)
+        elif args.command=="retry":
+            with connect(args.db) as db:print("Поставлено в очередь:",db.execute("UPDATE outbox SET state='wait',tries=0,due=0 WHERE state='failed'").rowcount)
         elif args.command=="purge":
             if args.days<1:parser.error("Retention days must be positive.")
             with connect(args.db) as db:
