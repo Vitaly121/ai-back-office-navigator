@@ -51,6 +51,17 @@ function fixture(mode='demo'){
  // кейсы до регистрации: четыре карточки, выбранный кейс после входа попадает в заявку
  let t=fixture();assert.equal((t.el.teasers.innerHTML.match(/data-case=/g)||[]).length,4);t.el.access.scrollIntoView=()=>{};
  t.run('attCase={id:"mro",values:CASES.find(c=>c.id==="mro").p.map(q=>q.v),effect:[4.6,6.64]};showDiagNote();showLeadNote()');assert.equal(t.el.leadNote.hidden,false);await t.demoEnter();assert.equal(t.run('currentTab'),'consult');assert.match(t.el.diagNote.innerHTML,/Складские остатки/);await t.el.leave.onclick();assert.equal(t.el.leadNote.hidden,true);await t.demoEnter();assert.equal(t.run('currentTab'),'diagnosis');
+ // диагностика без регистрации: виден один сценарий, раздел с расчётом просит доступ, после входа открыто всё
+ let g=fixture();g.el.gateDialog.showModal=()=>{g.el.gateDialog.open=true};g.el.gateDialog.close=()=>{g.el.gateDialog.open=false};g.run('startGuest()');assert.equal(g.el.app.hidden,false);
+ g.functions.forEach(e=>e.checked=['finance','procurement','legal'].includes(e.value));g.el.diagnosticForm.requestSubmit();assert.equal((g.el.diagnosticOut.innerHTML.match(/class="result-card"/g)||[]).length,1);assert.match(g.el.diagnosticOut.innerHTML,/data-gate/);
+ g.run('setTab("calc")');assert.equal(g.el.gateDialog.open,true);assert.equal(g.run('currentTab'),'diagnosis');await g.demoEnter();assert.equal(g.el.gateDialog.open,false);assert.equal(g.run('currentTab'),'calc');assert.equal((g.el.diagnosticOut.innerHTML.match(/class="result-card"/g)||[]).length,3);
+ // ответы меняют подбор: при плохих условиях предлагаются операции, которым не нужны данные и среда
+ const pickIds=v=>g.run('pick(["finance","procurement","hr","legal","service"],Object.fromEntries(QUIZ.map(q=>[q[0],'+v+']))).map(s=>s.id).join()');assert(pickIds(0)!==pickIds(2),pickIds(0)+' = '+pickIds(2));assert.match(pickIds(0),/rfq/);
+ assert.equal(g.run('levelOf(30)[2]+levelOf(31)[2]+levelOf(61)[2]'),'МиниСтартВнедрение');
+ // первый год с выходом на полное использование за три месяца: месяц из двенадцати теряется целиком
+ assert.equal(g.run('Math.round(rampYear({opex:10000,capex:120000,pkg:0},{cash:31680}))'),11*31680-120000-120000);
+ // отчёт собирается и не содержит контактов
+ g.run('calcTouched=true;setTab("report")');assert.match(g.el.reportBody.innerHTML,/Готовность: 50%/);assert.match(g.el.reportBody.innerHTML,/Расчёт эффекта/);assert.doesNotMatch(g.el.reportBody.innerHTML,/example\.invalid|Анна/);
  let l=fixture('live');await new Promise(r=>setImmediate(r));assert.equal(l.leadButton.disabled,false);assert.equal(l.el.demoFill.hidden,true);assert.equal(l.run('modeReady'),true);
  l.leadFields.name.value='Test';l.leadFields.company.value='Demo';l.leadFields.email.value='demo@example.invalid';l.leadFields.role.value='Финансы';l.leadFields.consent.checked=true;await l.el.leadForm.onsubmit({preventDefault(){},currentTarget:l.el.leadForm});assert.equal(l.el.app.hidden,false);
  l.setLogoutFails(true);await l.el.leave.onclick();assert.equal(l.el.app.hidden,false);assert.match(l.el.logoutError.textContent,/Не удалось/);

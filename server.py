@@ -1,5 +1,5 @@
 """Portable pilot backend: run only on a trusted local machine or behind reviewed HTTPS proxy."""
-import argparse, contextlib, csv, hashlib, json, math, os, re, secrets, sqlite3, sys, threading, time
+import argparse, contextlib, csv, datetime, getpass, hashlib, hmac, json, math, os, re, secrets, sqlite3, sys, threading, time
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -30,7 +30,30 @@ CREATE TABLE IF NOT EXISTS requests (
  score INTEGER, scenarios TEXT NOT NULL DEFAULT '',
  case_text TEXT NOT NULL DEFAULT '', calc_text TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS touches (
+ id INTEGER PRIMARY KEY,
+ lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+ day TEXT NOT NULL, channel TEXT NOT NULL, note TEXT NOT NULL, author TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS staff (
+ id INTEGER PRIMARY KEY, login TEXT UNIQUE NOT NULL, display TEXT UNIQUE NOT NULL, pw TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS staff_sessions (
+ digest TEXT PRIMARY KEY, staff_id INTEGER NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
+ expires INTEGER NOT NULL
+);
 """
+# Поля, добавленные позже: старая база дополняется при запуске
+LATER={"leads":[("news","INTEGER NOT NULL DEFAULT 0"),("source","TEXT NOT NULL DEFAULT ''"),("medium","TEXT NOT NULL DEFAULT ''"),("campaign","TEXT NOT NULL DEFAULT ''"),("referrer","TEXT NOT NULL DEFAULT ''"),("phone","TEXT NOT NULL DEFAULT ''"),
+ ("stage","TEXT NOT NULL DEFAULT 'new'"),("top","TEXT NOT NULL DEFAULT 'new'"),("owner","TEXT NOT NULL DEFAULT ''"),("next_text","TEXT NOT NULL DEFAULT ''"),("next_date","TEXT NOT NULL DEFAULT ''")],
+ "requests":[("timing","TEXT NOT NULL DEFAULT ''"),("comment","TEXT NOT NULL DEFAULT ''"),("answers","TEXT NOT NULL DEFAULT ''")]}
+STAGES={"new":"Новый контакт","request":"Заявка","contact":"Связались","meeting":"Встреча","offer":"Предложение","deal":"Договор","later":"Отложен","lost":"Отказ"}
+MAIN=list(STAGES)[:6]
+CHANNELS={"Письмо","Звонок","Сообщение","Встреча"}
+TIMING={"","В ближайший месяц","В течение квартала","Позже","Пока изучаем"}
+QUESTIONS={"volume","data","platform","owner","measure","skills","integration","quality"}
+STAFF_LIFE=12*3600
+LOGIN_HITS={}
 SCENARIOS = {"supplier","rfq","invoice","monthly","expenses","contract","obligation","policy","training","support","memo","kb"}
 POST_LIMIT, POST_WINDOW = 20, 600  # запросов с одного адреса за 10 минут
 HITS, HITS_LOCK = {}, threading.Lock()
@@ -48,6 +71,13 @@ def init_db(path):
         for col in ("case_text","calc_text"):
             if col not in have:db.execute(f"ALTER TABLE requests ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         if "scenarios" not in have:db.execute("ALTER TABLE requests ADD COLUMN scenarios TEXT NOT NULL DEFAULT ''")
+        for table,cols in LATER.items():
+            have={row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+            for col,kind in cols:
+                if col not in have:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
+                    # заявки из старой базы сразу попадают на свой этап
+                    if col=="top":db.execute("UPDATE leads SET stage='request',top='request' WHERE id IN (SELECT lead_id FROM requests)")
 
 @contextlib.contextmanager
 def connect(path):
@@ -74,6 +104,82 @@ def diagnosis(value):
     if type(score) is not int or not 0<=score<=100 or not isinstance(ids,list) or len(ids)>3 or any(not isinstance(i,str) or i not in SCENARIOS for i in ids):
         raise Problem(400,"Некорректный итог диагностики.")
     return score,", ".join(ids)
+
+def answers(value):
+    if value is None:return ""
+    if not isinstance(value,dict) or set(value)!=QUESTIONS or any(type(v) is not int or v not in (0,1,2) for v in value.values()):raise Problem(400,"Некорректные ответы диагностики.")
+    return json.dumps(value,sort_keys=True)
+
+def optional(body,key,maxlen):
+    value=body.get(key,"")
+    if not isinstance(value,str):raise Problem(400,"Некорректное поле.")
+    return clean(value,maxlen) if value.strip() else ""
+
+def visit(value):
+    """Метки ссылки: чужой текст режем и чистим, а не отклоняем вместе с контактом."""
+    value=value if isinstance(value,dict) else {}
+    return [re.sub(r"[^\w.-]","",value[k])[:60] if isinstance(value.get(k),str) else "" for k in ("source","medium","campaign","referrer")]
+
+def day(value,empty=True):
+    if value=="" and empty:return ""
+    try:return datetime.date.fromisoformat(value).isoformat()
+    except (TypeError,ValueError):raise Problem(400,"Проверьте дату.")
+
+def workday(days):
+    d=datetime.date.today()
+    while days:
+        d+=datetime.timedelta(1);days-=d.weekday()<5
+    return d.isoformat()
+
+def pw_hash(password,salt=None):
+    salt=salt or secrets.token_hex(16)
+    return salt+":"+hashlib.pbkdf2_hmac("sha256",password.encode(),bytes.fromhex(salt),310000).hex()
+NO_USER=pw_hash("нет такого сотрудника")
+
+def add_staff(db,login,display,password):
+    if not re.fullmatch(r"[A-Za-z0-9._-]{3,48}",login) or not 1<=len(display.strip())<=60 or not 12<=len(password)<=256:raise ValueError("Логин: 3–48 латинских букв и цифр. Пароль: от 12 символов.")
+    db.execute("INSERT INTO staff(login,display,pw) VALUES(?,?,?)",(login,display.strip(),pw_hash(password)))
+
+def team_leads(db):
+    out=[]
+    for r in db.execute("SELECT id,created,name,company,email,phone,role,news,source,medium,campaign,referrer,stage,top,owner,next_text,next_date FROM leads ORDER BY id DESC"):
+        lead=dict(zip(("id","created","name","company","email","phone","role","news"),r))
+        lead["created"]=datetime.date.fromtimestamp(r[1]).isoformat();lead["news"]=bool(r[7])
+        lead["from"]={k:v for k,v in zip(("source","medium","campaign","referrer"),r[8:12]) if v}
+        lead.update(zip(("stage","top","owner","next_text","next_date"),r[12:]))
+        asks=db.execute("SELECT interest,score,scenarios,timing,comment,case_text,calc_text,answers FROM requests WHERE lead_id=? ORDER BY id DESC",(r[0],)).fetchall()
+        lead["requests"]=len(asks);lead["request"]=None
+        if asks:
+            q=dict(zip(("interest","score","scenarios","timing","comment","case","calc","answers"),asks[0]))
+            q["scenarios"]=[x for x in q["scenarios"].split(", ") if x];q["answers"]=json.loads(q["answers"]) if q["answers"] else None;lead["request"]=q
+        lead["touches"]=[dict(zip(("day","channel","note","by"),t)) for t in db.execute("SELECT day,channel,note,author FROM touches WHERE lead_id=? ORDER BY id DESC",(r[0],))]
+        out.append(lead)
+    return out
+
+def team_action(db,action,body,author):
+    """Действия сотрудника. Каждое меняет одну карточку и оставляет след в истории."""
+    lead_id=body.get("id")
+    row=db.execute("SELECT stage,top,owner,next_text FROM leads WHERE id=?",(lead_id,)).fetchone() if type(lead_id) is int else None
+    if not row:raise Problem(404,"Контакт не найден. Обновите страницу.")
+    stage,top,owner,next_text=row
+    note=lambda channel,text:db.execute("INSERT INTO touches(lead_id,day,channel,note,author) VALUES(?,?,?,?,?)",(lead_id,datetime.date.today().isoformat(),channel,text,author))
+    higher=lambda new:new if new in MAIN and MAIN.index(new)>MAIN.index(top) else top
+    if action=="lead":
+        new=body.get("stage")
+        if new not in STAGES:raise Problem(400,"Неизвестный этап.")
+        who=optional(body,"owner",60)
+        if who and who!=owner and not db.execute("SELECT 1 FROM staff WHERE display=?",(who,)).fetchone():raise Problem(400,"Такого сотрудника нет.")
+        db.execute("UPDATE leads SET stage=?,top=?,owner=?,next_text=?,next_date=? WHERE id=?",(new,higher(new),who,optional(body,"next_text",200),day(body.get("next_date","")),lead_id))
+        if new!=stage:note("Этап",STAGES[stage]+" → "+STAGES[new])
+    elif action=="touch":
+        if body.get("channel") not in CHANNELS:raise Problem(400,"Выберите, как связались.")
+        note(body["channel"],clean(body.get("note"),500))
+        new="contact" if stage=="request" else stage
+        db.execute("UPDATE leads SET stage=?,top=?,owner=?,next_text=?,next_date=? WHERE id=?",(new,higher(new),owner or author,"Согласовать дату встречи" if new!=stage else next_text,day(body.get("next_date","")),lead_id))
+    elif action=="unsubscribe":
+        db.execute("UPDATE leads SET news=0 WHERE id=?",(lead_id,));note("Согласие","Отписан от материалов")
+    elif action=="forget":db.execute("DELETE FROM leads WHERE id=?",(lead_id,))
+    else:raise Problem(404,"Страница не найдена.")
 
 def load_catalog():
     """Названия и показатели берём из index.html, чтобы список на сервере не расходился с сайтом."""
@@ -139,8 +245,8 @@ def valid_origin(origin, local):
 
 def digest(token): return hashlib.sha256(token.encode()).hexdigest()
 
-def cookie(value, secure, age):
-    return "ai_funnel="+value+"; HttpOnly; SameSite=Strict; Path=/; Max-Age="+str(age)+("; Secure" if secure else "")
+def cookie(value, secure, age, name="ai_funnel"):
+    return name+"="+value+"; HttpOnly; SameSite=Strict; Path=/; Max-Age="+str(age)+("; Secure" if secure else "")
 
 def make_handler(config):
     class Handler(BaseHTTPRequestHandler):
@@ -175,12 +281,43 @@ def make_handler(config):
             except (UnicodeError,ValueError):raise Problem(400,"Некорректный JSON.")
             if not isinstance(body,dict):raise Problem(400,"Некорректный JSON.")
             return body
-        def token(self):
+        def token(self,name="ai_funnel"):
             try:
                 c=cookies.SimpleCookie();c.load(self.headers.get("Cookie",""))
-                t=c["ai_funnel"].value
+                t=c[name].value
                 return t if re.fullmatch(r"[A-Za-z0-9_-]{40,70}",t) else None
             except (KeyError,cookies.CookieError):return None
+        def get_staff(self,db):
+            token=self.token("ai_team")
+            if token is None:return None
+            row=db.execute("SELECT s.display FROM staff_sessions x JOIN staff s ON s.id=x.staff_id WHERE x.digest=? AND x.expires>?",(digest(token),int(time.time()))).fetchone()
+            return row[0] if row else None
+        def team(self,path,now):
+            body=self.json_body();action=path.rsplit("/",1)[1]
+            with connect(config.db) as db:
+                if action=="login":
+                    ip=self.client_address[0]
+                    with HITS_LOCK:
+                        recent=[t for t in LOGIN_HITS.get(ip,[]) if now-t<300]
+                        if len(LOGIN_HITS)>10000:LOGIN_HITS.clear()
+                        if len(recent)>=10:raise Problem(429,"Слишком много попыток. Повторите через 5 минут.")
+                        LOGIN_HITS[ip]=recent+[now]
+                    login,password=body.get("login"),body.get("password")
+                    if not isinstance(login,str) or not isinstance(password,str) or len(password)>256:raise Problem(400,"Проверьте логин и пароль.")
+                    row=db.execute("SELECT id,pw FROM staff WHERE login=?",(login.strip(),)).fetchone();saved=row[1] if row else NO_USER
+                    if not hmac.compare_digest(pw_hash(password,saved.split(":")[0]),saved) or not row:raise Problem(401,"Неверный логин или пароль.")
+                    with HITS_LOCK:LOGIN_HITS.pop(ip,None)
+                    token=secrets.token_urlsafe(32)
+                    db.execute("DELETE FROM staff_sessions WHERE expires<=?",(now,))
+                    db.execute("INSERT INTO staff_sessions VALUES(?,?,?)",(digest(token),row[0],now+STAFF_LIFE))
+                    extra=cookie(token,config.secure,STAFF_LIFE,"ai_team")
+                else:
+                    who=self.get_staff(db)
+                    if who is None:raise Problem(401,"Войдите заново.")
+                    extra=None
+                    if action=="logout":db.execute("DELETE FROM staff_sessions WHERE digest=?",(digest(self.token("ai_team")),));extra=cookie("",config.secure,0,"ai_team")
+                    else:team_action(db,action,body,who)
+            self.respond(200,{"ok":True},extra)
         def get_lead(self,db):
             token=self.token()
             if token is None:return None
@@ -200,13 +337,20 @@ def make_handler(config):
             elif path=="/api/session":
                 with connect(config.db) as db:
                     self.respond(200,{"ok":bool(self.get_lead(db))})
+            elif path=="/api/team/leads" and config.live:
+                with connect(config.db) as db:
+                    who=self.get_staff(db)
+                    if who is None:self.respond(401,{"error":"Войдите в систему."})
+                    else:self.respond(200,{"me":who,"staff":[r[0] for r in db.execute("SELECT display FROM staff ORDER BY display")],"leads":team_leads(db)})
             else:self.respond(404,{"error":"Страница не найдена."})
         def do_POST(self):
             try:
                 path=urlsplit(self.path).path
-                if path not in ("/api/lead","/api/request","/api/logout"):raise Problem(404,"Страница не найдена.")
+                team=path.startswith("/api/team/")
+                if not team and path not in ("/api/lead","/api/request","/api/logout"):raise Problem(404,"Страница не найдена.")
                 if not config.live:raise Problem(403,"Демонстрационный режим: данные не собираются.")
                 now=int(time.time())
+                if team:return self.team(path,now)
                 if path!="/api/logout" and not allowed(self.client_address[0],now):raise Problem(429,"Слишком много запросов. Повторите через 10 минут.")
                 body=self.json_body()
                 if path=="/api/lead":
@@ -218,18 +362,24 @@ def make_handler(config):
                     with connect(config.db) as db:
                         db.execute("DELETE FROM sessions WHERE expires<=?",(now,))
                         if old:db.execute("DELETE FROM sessions WHERE digest=?",(digest(old),))
-                        lead_id=db.execute("INSERT INTO leads(created,name,company,email,role,consent_version,contact_consent) VALUES (?,?,?,?,?,?,1)",(now,name,company,email,role,config.consent_version)).lastrowid
+                        lead_id=db.execute("INSERT INTO leads(created,name,company,email,role,consent_version,contact_consent,news,source,medium,campaign,referrer,next_text,next_date) VALUES (?,?,?,?,?,?,1,?,?,?,?,?,?,?)",(now,name,company,email,role,config.consent_version,int(body.get("news") is True),*visit(body.get("from")),"Проверить, нужна ли помощь с доступом",workday(2))).lastrowid
                         db.execute("INSERT INTO sessions VALUES (?,?,?)",(digest(token),lead_id,now+SESSION_LIFE))
                     self.respond(201,{"ok":True},cookie(token,config.secure,SESSION_LIFE))
                 elif path=="/api/request":
                     interest=clean(body.get("interest"),60)
                     if body.get("consent") is not True or interest not in INTEREST:raise Problem(400,"Проверьте согласие и направление.")
                     score,scenarios=diagnosis(body.get("diagnosis"))
+                    diag=body.get("diagnosis");marks=answers(diag.get("answers")) if isinstance(diag,dict) else ""
+                    timing,phone,comment=body.get("timing",""),optional(body,"phone",30),optional(body,"comment",500)
+                    if not isinstance(timing,str) or timing not in TIMING or not re.fullmatch(r"[+\d ()-]*",phone):raise Problem(400,"Проверьте телефон и срок начала.")
                     case,calc=case_text(body.get("case")),calc_text(body.get("calc"))
                     with connect(config.db) as db:
                         lead=self.get_lead(db)
                         if lead is None:raise Problem(401,"Сначала откройте доступ.")
-                        db.execute("INSERT INTO requests(lead_id,created,interest,consent_version,consent,score,scenarios,case_text,calc_text) VALUES (?,?,?,?,1,?,?,?,?)",(lead,now,interest,config.consent_version,score,scenarios,case,calc))
+                        db.execute("INSERT INTO requests(lead_id,created,interest,consent_version,consent,score,scenarios,case_text,calc_text,timing,comment,answers) VALUES (?,?,?,?,1,?,?,?,?,?,?,?)",(lead,now,interest,config.consent_version,score,scenarios,case,calc,timing,comment,marks))
+                        if phone:db.execute("UPDATE leads SET phone=? WHERE id=?",(phone,lead))
+                        # новая заявка возвращает контакт в работу, но не сдвигает назад тех, с кем уже договорились о встрече
+                        db.execute("UPDATE leads SET stage='request',next_text='Связаться и предложить время встречи',next_date=?,top=CASE top WHEN 'new' THEN 'request' ELSE top END WHERE id=? AND stage IN ('new','later','lost')",(datetime.date.today().isoformat(),lead))
                     self.respond(201,{"ok":True})
                 else:
                     token=self.token()
@@ -262,6 +412,8 @@ def main():
     serve.add_argument("--consent-version",default=os.getenv("AI_FUNNEL_CONSENT_VERSION",""))
     export=sub.add_parser("export");export.add_argument("destination",type=Path)
     purge=sub.add_parser("purge");purge.add_argument("--days",type=int,required=True)
+    staff=sub.add_parser("add-staff",help="Create an employee account for the leads workspace");staff.add_argument("login");staff.add_argument("display")
+    drop=sub.add_parser("remove-staff");drop.add_argument("login")
     delete=sub.add_parser("delete");delete.add_argument("--id",type=int,required=True)
     args=parser.parse_args()
     args.db=args.db.expanduser().resolve()
@@ -288,20 +440,30 @@ def main():
         try:server.serve_forever()
         except KeyboardInterrupt:pass
         finally:server.server_close()
+    elif args.command=="add-staff":
+        password=getpass.getpass("Пароль (от 12 символов): ")
+        if password!=getpass.getpass("Повторите пароль: "):parser.error("Пароли различаются.")
+        init_db(args.db)
+        try:
+            with connect(args.db) as db:add_staff(db,args.login,args.display,password)
+        except (ValueError,sqlite3.IntegrityError) as ex:parser.error(str(ex) if isinstance(ex,ValueError) else "Такой логин или имя уже есть.")
+        print("Сотрудник добавлен.")
     else:
         if not args.db.is_file():parser.error("Database does not exist.")
         init_db(args.db)
         if args.command=="export":
             with connect(args.db) as db:
                 rows=db.execute("""SELECT l.id,datetime(l.created,'unixepoch'),l.name,l.company,l.email,l.role,l.consent_version,
-                    r.interest,datetime(r.created,'unixepoch'),r.consent_version,r.score,r.scenarios,r.case_text,r.calc_text
+                    r.interest,datetime(r.created,'unixepoch'),r.consent_version,r.score,r.scenarios,r.case_text,r.calc_text,l.phone,l.news,l.source,l.campaign,l.stage,l.owner,l.next_text,l.next_date,r.timing,r.comment
                     FROM leads l LEFT JOIN requests r ON l.id=r.lead_id ORDER BY l.id,r.id""")
                 fd=os.open(args.destination,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
                 with os.fdopen(fd,"w",encoding="utf-8-sig",newline="") as out:
                     writer=csv.writer(out)
-                    writer.writerow(["lead_id","created_utc","name","company","email","role","lead_consent_version","interest","request_utc","request_consent_version","readiness_score","scenarios","case","calculation"])
+                    writer.writerow(["lead_id","created_utc","name","company","email","role","lead_consent_version","interest","request_utc","request_consent_version","readiness_score","scenarios","case","calculation","phone","news_consent","source","campaign","stage","owner","next_step","next_date","timing","comment"])
                     for row in rows:writer.writerow(map(csvsafe,row))
             print("Export complete.")
+        elif args.command=="remove-staff":
+            with connect(args.db) as db:print("Удалено:",db.execute("DELETE FROM staff WHERE login=?",(args.login,)).rowcount)
         elif args.command=="purge":
             if args.days<1:parser.error("Retention days must be positive.")
             with connect(args.db) as db:

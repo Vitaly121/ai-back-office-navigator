@@ -48,6 +48,43 @@ def run():
             assert ask(case=good_case,calc=good_calc)==201
             assert req("GET","/private/leads.sqlite3")[0]==404
             assert req("GET","/api/leads")[0]==404
+            # --- рабочее место сотрудника
+            asked=lambda **k:req("POST","/api/request",{"interest":"Старт","consent":True,**k},cookie)[0]
+            marks={k:1 for k in server.QUESTIONS}
+            assert asked(timing="Завтра")==400 and asked(phone="<b>")==400 and asked(diagnosis={"score":50,"scenarios":["rfq"],"answers":{**marks,"data":5}})==400
+            assert req("GET","/api/team/leads")[0]==401 and req("GET","/api/team/leads",cookie=cookie)[0]==401
+            assert req("POST","/api/team/forget",{"id":1},cookie)[0]==401
+            with server.connect(db) as c:server.add_staff(c,"anna","Анна Т.","synthetic-pass-1")
+            for wrong in (("a!","Имя","synthetic-pass-1"),("boris","Имя","short")):
+                try:server.add_staff(None,*wrong);raise AssertionError(wrong)
+                except ValueError:pass
+            assert req("POST","/api/team/login",{"login":"anna","password":"wrong"})[0]==401
+            assert req("POST","/api/team/login",{"login":"nobody","password":"wrong"})[0]==401
+            assert req("POST","/api/team/login",{"login":"anna","password":"synthetic-pass-1"},other_origin=True)[0]==403
+            status,_,pass_=req("POST","/api/team/login",{"login":"anna","password":"synthetic-pass-1"})
+            assert status==200 and pass_.startswith("ai_team=") and "HttpOnly" in pass_ and "SameSite=Strict" in pass_
+            pass_=pass_.split(";")[0];box=lambda:json.loads(req("GET","/api/team/leads",cookie=pass_)[1])
+            data=box();lead1=data["leads"][0]
+            assert data["me"]=="Анна Т." and lead1["stage"]=="request" and lead1["news"] is False and lead1["requests"]==2,lead1
+            assert asked(timing="Позже",phone="+7 (000) 000-00-00",comment="Вопрос",diagnosis={"score":50,"scenarios":["rfq"],"answers":marks})==201
+            lead1=box()["leads"][0];assert lead1["phone"]=="+7 (000) 000-00-00" and lead1["request"]["comment"]=="Вопрос" and lead1["request"]["answers"]==marks and lead1["request"]["scenarios"]==["rfq"]
+            do=lambda action,**k:req("POST","/api/team/"+action,{"id":1,**k},pass_)[0]
+            assert do("lead",stage="hack")==400 and do("lead",stage="meeting",next_date="завтра")==400 and do("lead",stage="meeting",owner="Чужой")==400 and do("nothing")==404
+            assert do("touch",channel="Голубь",note="x")==400 and do("touch",channel="Звонок",note="")==400
+            assert do("touch",channel="Звонок",note="Договорились",next_date="2027-01-11")==200
+            lead1=box()["leads"][0];assert lead1["stage"]=="contact" and lead1["owner"]=="Анна Т." and lead1["next_date"]=="2027-01-11" and lead1["touches"][0]["note"]=="Договорились"
+            assert do("lead",stage="meeting",owner="Анна Т.",next_text="Встреча",next_date="2027-01-12")==200
+            assert do("lead",stage="later",owner="",next_text="",next_date="")==200
+            lead1=box()["leads"][0];assert lead1["top"]=="meeting" and lead1["stage"]=="later"
+            assert ask()==201 and box()["leads"][0]["stage"]=="request" and box()["leads"][0]["top"]=="meeting"
+            with sqlite3.connect(db) as c:c.execute("DELETE FROM requests WHERE id>2")
+            s2,_,other=req("POST","/api/lead",{**lead,"email":"two@example.invalid","news":True,"from":{"source":"web<b>inar","campaign":7}})
+            two=box()["leads"][0];assert s2==201 and two["news"] is True and two["from"]=={"source":"webbinar"} and two["stage"]=="new" and two["request"] is None,two
+            assert req("POST","/api/team/unsubscribe",{"id":2},pass_)[0]==200 and box()["leads"][0]["news"] is False
+            assert req("POST","/api/team/forget",{"id":2},pass_)[0]==200 and len(box()["leads"])==1 and req("POST","/api/team/forget",{"id":2},pass_)[0]==404
+            assert not json.loads(req("GET","/api/session",cookie=other.split(";")[0])[1])["ok"]
+            assert req("POST","/api/team/logout",{},pass_)[0]==200 and req("GET","/api/team/leads",cookie=pass_)[0]==401
+            codes=[req("POST","/api/team/login",{"login":"anna","password":"x"})[0] for _ in range(12)];assert codes[-1]==429,codes
             assert req("POST","/api/logout",{},cookie)[0]==200
             assert not json.loads(req("GET","/api/session",cookie=cookie)[1])["ok"]
             with sqlite3.connect(db) as c:
@@ -74,5 +111,12 @@ def run():
             c=http.client.HTTPConnection("127.0.0.1",p,timeout=3);c.request("POST","/api/lead",body="{}",headers={"Origin":f"http://127.0.0.1:{p}","Content-Type":"application/json"});r=c.getresponse();assert r.status==403;r.read();c.close()
             assert not demo.exists()
         finally:proc.terminate();proc.wait(timeout=3)
+    # база прошлой версии дополняется без потери заявок
+    with tempfile.TemporaryDirectory() as d:
+        old=Path(d)/"old.sqlite3"
+        with sqlite3.connect(old) as c:
+            c.executescript("CREATE TABLE leads(id INTEGER PRIMARY KEY,created INTEGER NOT NULL,name TEXT NOT NULL,company TEXT NOT NULL,email TEXT NOT NULL,role TEXT NOT NULL,consent_version TEXT NOT NULL,contact_consent INTEGER NOT NULL);CREATE TABLE requests(id INTEGER PRIMARY KEY,lead_id INTEGER,created INTEGER NOT NULL,interest TEXT NOT NULL,consent_version TEXT NOT NULL,consent INTEGER NOT NULL);INSERT INTO leads VALUES(1,1,'A','B','a@example.invalid','HR','v',1),(2,1,'C','D','c@example.invalid','HR','v',1);INSERT INTO requests VALUES(1,1,1,'Мини','v',1);")
+        server.init_db(old);server.init_db(old)
+        with server.connect(old) as c:assert [(x["id"],x["stage"],x["requests"]) for x in server.team_leads(c)]==[(2,"new",0),(1,"request",1)]
     print("PASS: live validation, consent, session, origin, persistence, no public data access, export and deletion; demo rejects collection.")
 if __name__=="__main__":run()
