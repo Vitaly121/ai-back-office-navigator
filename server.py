@@ -1,5 +1,5 @@
 """Portable pilot backend: run only on a trusted local machine or behind reviewed HTTPS proxy."""
-import argparse, contextlib, csv, hashlib, json, os, re, secrets, sqlite3, sys, threading, time
+import argparse, contextlib, csv, hashlib, json, math, os, re, secrets, sqlite3, sys, threading, time
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS requests (
  lead_id INTEGER REFERENCES leads(id) ON DELETE CASCADE, created INTEGER NOT NULL,
  interest TEXT NOT NULL, consent_version TEXT NOT NULL,
  consent INTEGER NOT NULL CHECK(consent=1),
- score INTEGER, scenarios TEXT NOT NULL DEFAULT ''
+ score INTEGER, scenarios TEXT NOT NULL DEFAULT '',
+ case_text TEXT NOT NULL DEFAULT '', calc_text TEXT NOT NULL DEFAULT ''
 );
 """
 SCENARIOS = {"supplier","rfq","invoice","monthly","expenses","contract","obligation","policy","training","support","memo","kb"}
@@ -44,6 +45,8 @@ def init_db(path):
         db.executescript(SCHEMA)
         have={row[1] for row in db.execute("PRAGMA table_info(requests)")}
         if "score" not in have:db.execute("ALTER TABLE requests ADD COLUMN score INTEGER")
+        for col in ("case_text","calc_text"):
+            if col not in have:db.execute(f"ALTER TABLE requests ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         if "scenarios" not in have:db.execute("ALTER TABLE requests ADD COLUMN scenarios TEXT NOT NULL DEFAULT ''")
 
 @contextlib.contextmanager
@@ -71,6 +74,56 @@ def diagnosis(value):
     if type(score) is not int or not 0<=score<=100 or not isinstance(ids,list) or len(ids)>3 or any(not isinstance(i,str) or i not in SCENARIOS for i in ids):
         raise Problem(400,"Некорректный итог диагностики.")
     return score,", ".join(ids)
+
+def load_catalog():
+    """Названия и показатели берём из index.html, чтобы список на сервере не расходился с сайтом."""
+    html=(ROOT/"index.html").read_text(encoding="utf-8")
+    block=html[html.index("const CASES=["):html.index("/* КЕЙСЫ: конец */")]
+    cases={}
+    for line in block.splitlines():
+        if line.startswith("{\"id\""):
+            c=json.loads(re.sub(r',"f":p=>.*$',"}",line));cases[c["id"]]=c
+    names=dict(re.findall(r"\{id:'(\w+)',fn:'\w+',name:'([^']+)'",html))
+    if not cases or set(names)!=SCENARIOS:raise RuntimeError("Не удалось прочитать кейсы и сценарии из index.html")
+    return cases,names
+CASES,SCENARIO_NAMES=load_catalog()
+
+def number(value,low=0,high=1e9):
+    if type(value) not in (int,float) or not math.isfinite(value) or not low<=value<=high:raise Problem(400,"Некорректные данные расчёта.")
+    return value
+
+def show(value): return f"{round(value,3):,.12g}".replace(","," ").replace(".",",")
+
+def case_text(value):
+    """Проверяет кейс и возвращает строку для консультанта: эффект и все значения посетителя."""
+    if value is None:return ""
+    bad=Problem(400,"Некорректные данные кейса.")
+    if not isinstance(value,dict) or not isinstance(value.get("id"),str) or value["id"] not in CASES:raise bad
+    case,rows,effect=CASES[value["id"]],value.get("values"),value.get("effect")
+    if not isinstance(rows,list) or len(rows)!=len(case["p"]) or not isinstance(effect,list) or len(effect)!=2:raise bad
+    lo,hi=(number(x,-1e9) for x in effect)
+    parts=[]
+    for param,row in zip(case["p"],rows):
+        if not isinstance(row,list) or len(row)!=2:raise bad
+        a,b=(number(x) for x in row)
+        parts.append(f"{param['n']} {show(a) if a==b else show(a)+'–'+show(b)} {param['u']}"+("" if [a,b]==param["v"] else " (изменено)"))
+    return f"{case['t']}: {show(lo)}–{show(hi)} млн ₽ в год. "+", ".join(parts)
+
+def calc_text(value):
+    """Итог калькулятора сервер считает сам по присланным значениям."""
+    if value is None:return ""
+    bad=Problem(400,"Некорректные данные расчёта.")
+    ops=value.get("ops") if isinstance(value,dict) else None
+    if not isinstance(ops,list) or not 1<=len(ops)<=3:raise bad
+    hours=cash=0;lines=[]
+    for op in ops:
+        if not isinstance(op,dict) or not isinstance(op.get("id"),str) or op["id"] not in SCENARIOS or not isinstance(op.get("values"),list) or len(op["values"])!=7:raise bad
+        qty,before,after,review,share,rate,money=(number(x) for x in op["values"])
+        if share>100 or money>100:raise bad
+        h=qty*(before-after-review)/60*share/100;hours+=h;cash+=max(h*rate,0)*money/100-max(-h*rate,0)
+        lines.append(f"{SCENARIO_NAMES[op['id']]}: {show(qty)} в месяц, {show(before)} мин. до ИИ, {show(after)} с ИИ, {show(review)} проверка, доля {show(share)}%, ставка {show(rate)} ₽/ч, монетизация {show(money)}%")
+    capex,opex,pkg=(number(value.get(k)) for k in ("capex","opex","pkg"))
+    return f"Часов в месяц {show(round(hours,1))}, чистый эффект за первый год {show(round(12*(cash-opex)-capex-pkg))} ₽. "+". ".join(lines)+f". Разовые затраты {show(capex)} ₽, поддержка {show(opex)} ₽ в месяц, пакет {show(pkg)} ₽"
 
 def clean(value, maxlen):
     if not isinstance(value,str): raise Problem(400,"Некорректное поле.")
@@ -172,10 +225,11 @@ def make_handler(config):
                     interest=clean(body.get("interest"),60)
                     if body.get("consent") is not True or interest not in INTEREST:raise Problem(400,"Проверьте согласие и направление.")
                     score,scenarios=diagnosis(body.get("diagnosis"))
+                    case,calc=case_text(body.get("case")),calc_text(body.get("calc"))
                     with connect(config.db) as db:
                         lead=self.get_lead(db)
                         if lead is None:raise Problem(401,"Сначала откройте доступ.")
-                        db.execute("INSERT INTO requests(lead_id,created,interest,consent_version,consent,score,scenarios) VALUES (?,?,?,?,1,?,?)",(lead,now,interest,config.consent_version,score,scenarios))
+                        db.execute("INSERT INTO requests(lead_id,created,interest,consent_version,consent,score,scenarios,case_text,calc_text) VALUES (?,?,?,?,1,?,?,?,?)",(lead,now,interest,config.consent_version,score,scenarios,case,calc))
                     self.respond(201,{"ok":True})
                 else:
                     token=self.token()
@@ -240,12 +294,12 @@ def main():
         if args.command=="export":
             with connect(args.db) as db:
                 rows=db.execute("""SELECT l.id,datetime(l.created,'unixepoch'),l.name,l.company,l.email,l.role,l.consent_version,
-                    r.interest,datetime(r.created,'unixepoch'),r.consent_version,r.score,r.scenarios
+                    r.interest,datetime(r.created,'unixepoch'),r.consent_version,r.score,r.scenarios,r.case_text,r.calc_text
                     FROM leads l LEFT JOIN requests r ON l.id=r.lead_id ORDER BY l.id,r.id""")
                 fd=os.open(args.destination,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
                 with os.fdopen(fd,"w",encoding="utf-8-sig",newline="") as out:
                     writer=csv.writer(out)
-                    writer.writerow(["lead_id","created_utc","name","company","email","role","lead_consent_version","interest","request_utc","request_consent_version","readiness_score","scenarios"])
+                    writer.writerow(["lead_id","created_utc","name","company","email","role","lead_consent_version","interest","request_utc","request_consent_version","readiness_score","scenarios","case","calculation"])
                     for row in rows:writer.writerow(map(csvsafe,row))
             print("Export complete.")
         elif args.command=="purge":

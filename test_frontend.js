@@ -43,6 +43,11 @@ function fixture(mode='demo'){
  const cs=JSON.parse(p3.run('JSON.stringify(CASES.map(c=>({id:c.id,b:c.b,e:caseEffect(c),ok:!!(c.t&&c.what&&c.text&&c.check&&c.p.every(q=>q.n&&q.u&&q.v.every(Number.isFinite)))})))'));
  assert.equal(cs.length,18);assert(cs.every(c=>c.ok&&c.e[0]>0&&c.e[0]<=c.e[1]));assert.equal(new Set(cs.map(c=>c.b)).size,5);
  const near=(id,a,b)=>{const e=cs.find(c=>c.id===id).e;assert(Math.abs(e[0]-a)<.01&&Math.abs(e[1]-b)<.01)};near('kp',5,10);near('shifts',6,12);near('penalty',2.4,4.8);near('mro',4.6,6.64);near('wagon',2.97,5.54);near('demand',4.4,6.08);near('contract',.6,1.28);
+ // заявка: кейс и расчёт прикладываются, удаляются и попадают в запрос
+ p3.run('CASES.find(c=>c.id==="kp").p.forEach((q,i)=>{})');p3.run('attCase={id:"kp",values:[[2500,2500],[0.5,1]],effect:[12.5,25]};setOps(["supplier"]);attachCalc()');
+ assert.match(p3.el.diagNote.innerHTML,/12,5–25/);assert.match(p3.el.diagNote.innerHTML,/Ваши цифры: Закупки/);assert.match(p3.el.diagNote.innerHTML,/Расчёт калькулятора/);
+ let body=JSON.parse(p3.run('JSON.stringify(requestBody("Старт"))'));assert.equal(body.case.id,'kp');assert.equal(body.calc.ops[0].values.length,7);assert.equal(body.diagnosis,undefined);
+ p3.run('attCase=null;changed()');assert.doesNotMatch(p3.el.diagNote.innerHTML,/Кейс «/);await p3.el.leave.onclick();assert.equal(p3.run('attCalc'),null);assert.equal(p3.el.diagNote.hidden,true);
  let l=fixture('live');await new Promise(r=>setImmediate(r));assert.equal(l.leadButton.disabled,false);assert.equal(l.el.demoFill.hidden,true);assert.equal(l.run('modeReady'),true);
  l.leadFields.name.value='Test';l.leadFields.company.value='Demo';l.leadFields.email.value='demo@example.invalid';l.leadFields.role.value='Финансы';l.leadFields.consent.checked=true;await l.el.leadForm.onsubmit({preventDefault(){},currentTarget:l.el.leadForm});assert.equal(l.el.app.hidden,false);
  l.setLogoutFails(true);await l.el.leave.onclick();assert.equal(l.el.app.hidden,false);assert.match(l.el.logoutError.textContent,/Не удалось/);
