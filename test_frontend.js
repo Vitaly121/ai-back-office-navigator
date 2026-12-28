@@ -42,7 +42,7 @@ function fixture(mode='demo'){
  // кейсы: 18 штук, все поля заполнены, эффект совпадает с моделью
  const cs=JSON.parse(p3.run('JSON.stringify(CASES.map(c=>({id:c.id,b:c.b,e:caseEffect(c),ok:!!(c.t&&c.what&&c.text&&c.check&&c.p.every(q=>q.n&&q.u&&q.v.every(Number.isFinite)))})))'));
  assert.equal(cs.length,18);assert(cs.every(c=>c.ok&&c.e[0]>0&&c.e[0]<=c.e[1]));assert.equal(new Set(cs.map(c=>c.b)).size,5);
- const near=(id,a,b)=>{const e=cs.find(c=>c.id===id).e;assert(Math.abs(e[0]-a)<.01&&Math.abs(e[1]-b)<.01)};near('kp',5,10);near('mro',4.6,6.64);near('wagon',2.97,5.54);near('demand',4.4,6.08);near('contract',.6,1.28);
+ const near=(id,a,b)=>{const e=cs.find(c=>c.id===id).e;assert(Math.abs(e[0]-a)<.01&&Math.abs(e[1]-b)<.01)};near('kp',5,10);near('shifts',6,12);near('penalty',2.4,4.8);near('mro',4.6,6.64);near('wagon',2.97,5.54);near('demand',4.4,6.08);near('contract',.6,1.28);
  let l=fixture('live');await new Promise(r=>setImmediate(r));assert.equal(l.leadButton.disabled,false);assert.equal(l.el.demoFill.hidden,true);assert.equal(l.run('modeReady'),true);
  l.leadFields.name.value='Test';l.leadFields.company.value='Demo';l.leadFields.email.value='demo@example.invalid';l.leadFields.role.value='Финансы';l.leadFields.consent.checked=true;await l.el.leadForm.onsubmit({preventDefault(){},currentTarget:l.el.leadForm});assert.equal(l.el.app.hidden,false);
  l.setLogoutFails(true);await l.el.leave.onclick();assert.equal(l.el.app.hidden,false);assert.match(l.el.logoutError.textContent,/Не удалось/);
