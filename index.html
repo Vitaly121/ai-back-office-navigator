@@ -243,7 +243,7 @@ $('#diagnosticForm').onsubmit=e=>{e.preventDefault();const selected=focusFns(),v
 const score=Math.round(QUIZ.reduce((a,q)=>a+v[q[0]],0)/16*100);lastDiag={score,selected,v,ids:pick(selected,v).map(s=>s.id)};attDiag=true;saveDraft();renderDiag();window.scrollTo({top:0,behavior:'instant'})};
 {let tap=false;const f=$('#diagnosticForm');f.addEventListener('pointerdown',e=>{tap=!!e.target.closest('.opts label')});f.addEventListener('change',e=>{$('#diagError').textContent='';saveDraft();if(tap&&e.target.type==='radio'&&step<LAST){tap=false;const at=step;setTimeout(()=>{if(step===at){showStep(at+1,true);saveDraft()}},220)}})}
 $('#quizBack').onclick=()=>showStep(step-1,true);
-$('#quizEdit').onclick=()=>{$('#quizGrid').classList.toggle('done',false);$('#diagnosticForm').hidden=false;$('#quizDone').hidden=true;$('#diagnosticOut').innerHTML=initialDiagnostic;showStep(0,true)};
+$('#quizEdit').onclick=()=>{lastDiag=null;showDiagNote();$('#quizGrid').classList.toggle('done',false);$('#diagnosticForm').hidden=false;$('#quizDone').hidden=true;$('#diagnosticOut').innerHTML=initialDiagnostic;showStep(0,true)};
 function openInterest(p){$('#requestForm').elements.namedItem('interest').value=p;setTab('consult')}
 document.addEventListener('click',e=>{const t=e.target,g=t.closest('[data-gate]');if(g)askAccess(g.dataset.gate);if(t.closest('[data-quiz]'))startGuest();if(t.closest('[data-report]'))setTab('report');const p=t.closest('[data-interest]');if(p)openInterest(p.dataset.interest)});
 $('#gateClose').onclick=()=>{wantTab=null;gateHome()};$('#gateDialog').addEventListener('cancel',e=>{e.preventDefault();wantTab=null;gateHome()});

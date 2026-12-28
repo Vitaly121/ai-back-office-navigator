@@ -467,7 +467,9 @@ def main():
         elif args.command=="purge":
             if args.days<1:parser.error("Retention days must be positive.")
             with connect(args.db) as db:
-                cur=db.execute("DELETE FROM leads WHERE created<?",(int(time.time())-args.days*86400,))
+                edge=int(time.time())-args.days*86400
+                # срок считаем от последнего обращения: регистрации, заявки или записи сотрудника
+                cur=db.execute("DELETE FROM leads WHERE created<? AND id NOT IN (SELECT lead_id FROM requests WHERE created>=?) AND id NOT IN (SELECT lead_id FROM touches WHERE day>=?)",(edge,edge,datetime.date.fromtimestamp(edge).isoformat()))
                 db.execute("DELETE FROM sessions WHERE expires<=?",(int(time.time()),))
                 print("Deleted records:",cur.rowcount)
         else:

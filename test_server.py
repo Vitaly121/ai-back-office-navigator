@@ -118,5 +118,13 @@ def run():
             c.executescript("CREATE TABLE leads(id INTEGER PRIMARY KEY,created INTEGER NOT NULL,name TEXT NOT NULL,company TEXT NOT NULL,email TEXT NOT NULL,role TEXT NOT NULL,consent_version TEXT NOT NULL,contact_consent INTEGER NOT NULL);CREATE TABLE requests(id INTEGER PRIMARY KEY,lead_id INTEGER,created INTEGER NOT NULL,interest TEXT NOT NULL,consent_version TEXT NOT NULL,consent INTEGER NOT NULL);INSERT INTO leads VALUES(1,1,'A','B','a@example.invalid','HR','v',1),(2,1,'C','D','c@example.invalid','HR','v',1);INSERT INTO requests VALUES(1,1,1,'Мини','v',1);")
         server.init_db(old);server.init_db(old)
         with server.connect(old) as c:assert [(x["id"],x["stage"],x["requests"]) for x in server.team_leads(c)]==[(2,"new",0),(1,"request",1)]
+    # очистка: удаляется только тот, с кем давно не было ни одного обращения
+    with tempfile.TemporaryDirectory() as d:
+        db=Path(d)/"p.sqlite3";server.init_db(db);now=int(time.time())
+        with server.connect(db) as c:
+            for i in (1,2,3):c.execute("INSERT INTO leads(id,created,name,company,email,role,consent_version,contact_consent) VALUES(?,1,'A','B','a@example.invalid','HR','v',1)",(i,))
+            c.execute("INSERT INTO requests(lead_id,created,interest,consent_version,consent) VALUES(2,?,'Мини','v',1)",(now,));c.execute("INSERT INTO touches(lead_id,day,channel,note,author) VALUES(3,?,'Звонок','x','y')",(server.workday(0),))
+        subprocess.run(["python3","server.py","--db",str(db),"purge","--days","90"],cwd=Path(__file__).resolve().parent,check=True,env={**os.environ,"PYTHONDONTWRITEBYTECODE":"1"})
+        with server.connect(db) as c:assert [r[0] for r in c.execute("SELECT id FROM leads ORDER BY id")]==[2,3]
     print("PASS: live validation, consent, session, origin, persistence, no public data access, export and deletion; demo rejects collection.")
 if __name__=="__main__":run()

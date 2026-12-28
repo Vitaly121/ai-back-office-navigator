@@ -60,6 +60,8 @@ function fixture(mode='demo'){
  assert.equal(g.run('levelOf(30)[2]+levelOf(31)[2]+levelOf(61)[2]'),'МиниСтартВнедрение');
  // первый год с выходом на полное использование за три месяца: месяц из двенадцати теряется целиком
  assert.equal(g.run('Math.round(rampYear({opex:10000,capex:120000,pkg:0},{cash:31680}))'),11*31680-120000-120000);
+ // правка ответов снимает старый итог с заявки до нового прохождения
+ g.run('showDiagNote()');assert.match(g.el.diagNote.innerHTML,/Итог диагностики/);g.el.quizEdit.onclick();assert.equal(g.run('lastDiag'),null);assert.equal(g.el.diagNote.hidden,true);g.el.diagnosticForm.requestSubmit();
  // отчёт собирается и не содержит контактов
  g.run('calcTouched=true;setTab("report")');assert.match(g.el.reportBody.innerHTML,/Готовность: 50%/);assert.match(g.el.reportBody.innerHTML,/Расчёт эффекта/);assert.doesNotMatch(g.el.reportBody.innerHTML,/example\.invalid|Анна/);
  let l=fixture('live');await new Promise(r=>setImmediate(r));assert.equal(l.leadButton.disabled,false);assert.equal(l.el.demoFill.hidden,true);assert.equal(l.run('modeReady'),true);
