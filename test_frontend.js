@@ -1,0 +1,41 @@
+/* Dependency-free fixture tests for our browser logic; no network or browser dependency. */
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const html=fs.readFileSync(__dirname+'/index.html','utf8');const js=html.split('<script>')[1].split('</script>')[0];
+const fields=['qty','before','after','review','adoption','rate','cash','capex','opex'];
+const qnames=['volume','data','platform','owner','measure','skills','integration','quality'];
+function fixture(mode='demo'){
+ const E=(a={})=>({...{value:'',checked:false,disabled:false,hidden:false,textContent:'',innerHTML:'',attrs:{},dataset:{},classList:{toggle(){}},addEventListener(){},setAttribute(k,v){this.attrs[k]=v},append(){}},...a});
+ const el={};for(const id of html.matchAll(/\bid="([^"]+)"/g))el[id[1]]=E();
+ el.diagnosticOut.innerHTML='INITIAL';
+ for(const field of fields){const fieldMarkup=html.match(new RegExp('<input[^>]+id="'+field+'"[^>]+>'))[0];const e=el[field];for(const k of ['value','min','max'])e[k]=fieldMarkup.match(new RegExp(k+'="([^"]+)"'))[1];Object.defineProperty(e,'valueAsNumber',{get(){return this.value===''?NaN:Number(this.value)}})}
+ const leadButton=E(),requestButton=E(); const leadFields=Object.fromEntries(['name','company','email','role','consent'].map(k=>[k,E()]));
+ const requestFields={interest:E({value:'Мини'}),consent:E()}; const functions=['finance','procurement','hr','legal','service'].map((value,i)=>E({value,checked:false})); const diagFields=Object.fromEntries(qnames.map(k=>[k,E({value:'1'})]));
+ const mkform=(id,fields,button,defaults)=>Object.assign(el[id],{elements:Object.assign(fields,{namedItem:k=>fields[k]}),querySelector:()=>button,reset(){for(const k of Object.keys(defaults))Object.assign(fields[k],defaults[k]);}});
+ mkform('leadForm',leadFields,leadButton,Object.fromEntries(Object.keys(leadFields).map(k=>[k,{value:'',checked:false}])));
+ mkform('requestForm',requestFields,requestButton,{interest:{value:'Мини'},consent:{checked:false}});
+ mkform('diagnosticForm',diagFields,E(),Object.fromEntries(qnames.map(k=>[k,{value:'1'}])));
+ const reset=el.diagnosticForm.reset.bind(el.diagnosticForm);el.diagnosticForm.reset=()=>{reset();functions.forEach((f,i)=>f.checked=false)};el.diagnosticForm.requestSubmit=()=>el.diagnosticForm.onsubmit({preventDefault(){}});
+ const nodes={'.section':['diagnosis','catalog','calc','consult'].map(id=>Object.assign(el[id],{id})), '[data-tab]':['diagnosis','catalog','calc','consult'].map(tab=>E({dataset:{tab}}))};
+ const document={querySelector:s=>s==='#leadForm button[type=submit]'?leadButton:s==='#requestForm button[type=submit]'?requestButton:s==='#leadForm input[type=checkbox]'?leadFields.consent:el[s.slice(1)],querySelectorAll:s=>s==='#functions input'?functions:s==='#functions input:checked'?functions.filter(e=>e.checked):s==='#leadForm input,#leadForm select,#leadForm button'?[...Object.values(leadFields).filter(e=>e&&typeof e==='object'),leadButton,el.demoFill]:s==='#leadForm input:not([type=checkbox]),#leadForm select'?Object.values(leadFields).filter(e=>e&&typeof e==='object'&&e!==leadFields.consent):nodes[s]||[],addEventListener(){},createElement:()=>E()};
+ let logoutFails=false,requestResolvers=[],apiCalls=[];
+ const fetch=async (url,options)=>{apiCalls.push(url);if(url==='/api/config')return {ok:true,json:async()=>({mode:'live',privacy_text:'Synthetic',privacy_url:'https://example.invalid/privacy'})};if(url==='/api/session')return {ok:true,json:async()=>({ok:false})};if(url==='/api/logout'&&logoutFails)throw Error('Network failed');if(url==='/api/request')await new Promise(r=>requestResolvers.push(r));return {ok:true,json:async()=>({ok:true})}};
+ const ctx=vm.createContext({document,window:{scrollTo(){},print(){}},location:{protocol:mode==='live'?'https:':'file:'},FormData:function(){return Object.entries(diagFields).filter(([k])=>qnames.includes(k)).map(([k,v])=>[k,v.value])},fetch,console});
+ const run=expr=>vm.runInContext(expr,ctx);el.print=E();el.pkg.value='0';el.filterFunction.value='all';el.filterWeeks.value='all';run(js);
+ return {el,run,leadFields,leadButton,requestButton,requestFields,functions,diagFields,requestResolvers,apiCalls,setLogoutFails(v){logoutFails=v},async demoEnter(){el.demoFill.onclick();await el.leadForm.onsubmit({preventDefault(){},currentTarget:el.leadForm})}};
+}
+(async()=>{
+ let f=fixture();assert.equal(f.leadButton.disabled,true);await f.demoEnter();assert.equal(f.el.app.hidden,false);
+ f.el.demoAnswers.onclick();assert.equal((f.el.diagnosticOut.innerHTML.match(/class="result-card"/g)||[]).length,3);assert.match(f.el.diagnosticOut.innerHTML,/81%/);
+ f.functions.forEach(e=>e.checked=e.value==='legal');f.el.diagnosticForm.requestSubmit();assert.equal((f.el.diagnosticOut.innerHTML.match(/class="result-card"/g)||[]).length,2);assert.doesNotMatch(f.el.diagnosticOut.innerHTML,/Дополнительный пример вне/);
+ f.functions.forEach(e=>e.checked=false);f.el.diagnosticForm.requestSubmit();assert.match(f.el.diagError.textContent,/Выберите/);assert.equal(f.el.diagnosticOut.innerHTML,'INITIAL');
+ f.run('selectScenario("supplier")');assert.match(f.el.calcResults.innerHTML,/44/);assert.match(f.el.calcResults.innerHTML,/79[\u00a0\u202f ]200/);
+ f.el.qty.value='1000001';f.run('calculate()');assert.match(f.el.calcResults.innerHTML,/приостановлен/);assert.equal(f.el.qty.attrs['aria-invalid'],'true');assert.equal(f.el.print.disabled,true);
+ f.el.qty.value='';f.run('calculate()');assert.match(f.el.calcResults.innerHTML,/приостановлен/);f.el.qty.value='80.5';f.run('calculate()');assert.match(f.el.calcResults.innerHTML,/приостановлен/);
+ f.el.qty.value='160';f.run('calculate()');assert.equal(f.el.print.disabled,false);assert.match(f.el.calcResults.innerHTML,/88/);assert.match(f.el.calcResults.innerHTML,/158[\u00a0\u202f ]400/);
+ f.el.pkg.value='1000000';f.run('calculate()');assert.match(f.el.calcResults.innerHTML,/−/);f.el.pkg.value='0';assert.deepEqual(JSON.parse(f.run('JSON.stringify(cardsFile(["supplier","contract"]).cards.map(c=>c.function))')),['Закупки','Юридическая функция']);f.el.qty.value='77';f.run('calculate()');await f.el.leave.onclick();await f.demoEnter();assert.equal(f.el.diagnosticOut.innerHTML,'INITIAL');assert.equal(f.el.qty.value,80);assert.equal(f.el.diagError.textContent,'');
+ let l=fixture('live');await new Promise(r=>setImmediate(r));assert.equal(l.leadButton.disabled,false);assert.equal(l.el.demoFill.hidden,true);assert.equal(l.run('modeReady'),true);
+ l.leadFields.name.value='Test';l.leadFields.company.value='Demo';l.leadFields.email.value='demo@example.invalid';l.leadFields.role.value='Финансы';l.leadFields.consent.checked=true;await l.el.leadForm.onsubmit({preventDefault(){},currentTarget:l.el.leadForm});assert.equal(l.el.app.hidden,false);
+ l.setLogoutFails(true);await l.el.leave.onclick();assert.equal(l.el.app.hidden,false);assert.match(l.el.logoutError.textContent,/Не удалось/);
+ l.requestFields.consent.checked=true;let p=l.el.requestForm.onsubmit({preventDefault(){},currentTarget:l.el.requestForm});assert.equal(l.requestButton.disabled,true);l.setLogoutFails(false);await l.el.leave.onclick();assert.equal(l.el.app.hidden,true);l.requestResolvers[0]();await p;assert.equal(l.el.requestStatus.textContent,'');assert.equal(l.requestButton.disabled,false);
+ console.log('PASS: synthetic DOM logic for contact gate, 8-question scoring, scoped recommendations, default/doubled calculator, invalid value handling, logout reset/failure and stale request response. Real browser not exercised by this fixture.');
+})().catch(err=>{console.error(err);process.exit(1)});
