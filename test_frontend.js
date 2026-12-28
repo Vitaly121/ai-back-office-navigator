@@ -48,6 +48,9 @@ function fixture(mode='demo'){
  assert.match(p3.el.diagNote.innerHTML,/12,5–25/);assert.match(p3.el.diagNote.innerHTML,/Ваши цифры: Закупки/);assert.match(p3.el.diagNote.innerHTML,/Расчёт калькулятора/);
  let body=JSON.parse(p3.run('JSON.stringify(requestBody("Старт"))'));assert.equal(body.case.id,'kp');assert.equal(body.calc.ops[0].values.length,7);assert.equal(body.diagnosis,undefined);
  p3.run('attCase=null;changed()');assert.doesNotMatch(p3.el.diagNote.innerHTML,/Кейс «/);await p3.el.leave.onclick();assert.equal(p3.run('attCalc'),null);assert.equal(p3.el.diagNote.hidden,true);
+ // кейсы до регистрации: четыре карточки, выбранный кейс после входа попадает в заявку
+ let t=fixture();assert.equal((t.el.teasers.innerHTML.match(/data-case=/g)||[]).length,4);t.el.access.scrollIntoView=()=>{};
+ t.run('attCase={id:"mro",values:CASES.find(c=>c.id==="mro").p.map(q=>q.v),effect:[4.6,6.64]};showDiagNote();showLeadNote()');assert.equal(t.el.leadNote.hidden,false);await t.demoEnter();assert.equal(t.run('currentTab'),'consult');assert.match(t.el.diagNote.innerHTML,/Складские остатки/);await t.el.leave.onclick();assert.equal(t.el.leadNote.hidden,true);await t.demoEnter();assert.equal(t.run('currentTab'),'diagnosis');
  let l=fixture('live');await new Promise(r=>setImmediate(r));assert.equal(l.leadButton.disabled,false);assert.equal(l.el.demoFill.hidden,true);assert.equal(l.run('modeReady'),true);
  l.leadFields.name.value='Test';l.leadFields.company.value='Demo';l.leadFields.email.value='demo@example.invalid';l.leadFields.role.value='Финансы';l.leadFields.consent.checked=true;await l.el.leadForm.onsubmit({preventDefault(){},currentTarget:l.el.leadForm});assert.equal(l.el.app.hidden,false);
  l.setLogoutFails(true);await l.el.leave.onclick();assert.equal(l.el.app.hidden,false);assert.match(l.el.logoutError.textContent,/Не удалось/);
