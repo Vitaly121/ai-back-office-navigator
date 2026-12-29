@@ -15,12 +15,12 @@ function fixture(mode='demo'){
  mkform('requestForm',requestFields,requestButton,{interest:{value:'Старт'},consent:{checked:false}});
  mkform('diagnosticForm',diagFields,E(),Object.fromEntries(qnames.map(k=>[k,{value:'1'}])));
  const reset=el.diagnosticForm.reset.bind(el.diagnosticForm);el.diagnosticForm.reset=()=>{reset();functions.forEach((f,i)=>f.checked=false)};el.diagnosticForm.requestSubmit=()=>el.diagnosticForm.onsubmit({preventDefault(){}});
- const nodes={'.section':['diagnosis','catalog','calc','consult'].map(id=>Object.assign(el[id],{id})), '[data-tab]':['diagnosis','catalog','calc','consult'].map(tab=>E({dataset:{tab}}))};
+ const nodes={'.section':['diagnosis','cases','calc','consult'].map(id=>Object.assign(el[id],{id})), '[data-tab]':['diagnosis','cases','calc','consult'].map(tab=>E({dataset:{tab}}))};
  const document={querySelector:s=>s==='#leadForm button[type=submit]'?leadButton:s==='#requestForm button[type=submit]'?requestButton:s==='#leadForm input[type=checkbox]'?leadFields.consent:el[s.slice(1)],querySelectorAll:s=>s==='#functions input'?functions:s==='#functions input:checked'?functions.filter(e=>e.checked):s==='#leadForm input,#leadForm select,#leadForm button'?[...Object.values(leadFields).filter(e=>e&&typeof e==='object'),leadButton,el.demoFill]:s==='#leadForm input:not([type=checkbox]),#leadForm select'?Object.values(leadFields).filter(e=>e&&typeof e==='object'&&e!==leadFields.consent):nodes[s]||[],addEventListener(){},createElement:()=>E()};
  let logoutFails=false,requestResolvers=[],apiCalls=[];
  const fetch=async (url,options)=>{apiCalls.push(url);if(url==='/api/config')return {ok:true,json:async()=>({mode:'live',privacy_text:'Synthetic',privacy_url:'https://example.invalid/privacy'})};if(url==='/api/session')return {ok:true,json:async()=>({ok:false})};if(url==='/api/logout'&&logoutFails)throw Error('Network failed');if(url==='/api/request')await new Promise(r=>requestResolvers.push(r));return {ok:true,json:async()=>({ok:true})}};
  const ctx=vm.createContext({document,window:{scrollTo(){},print(){}},location:{protocol:mode==='live'?'https:':'file:'},FormData:function(){return Object.entries(diagFields).filter(([k])=>qnames.includes(k)).map(([k,v])=>[k,v.value])},fetch,console});
- const run=expr=>vm.runInContext(expr,ctx);el.print=E();el.pkg.value='0';el.filterFunction.value='all';el.filterWeeks.value='all';run(js);
+ const run=expr=>vm.runInContext(expr,ctx);el.print=E();el.pkg.value='0';run(js);
  return {el,run,leadFields,leadButton,requestButton,requestFields,functions,diagFields,requestResolvers,apiCalls,setLogoutFails(v){logoutFails=v},async demoEnter(){el.demoFill.onclick();await el.leadForm.onsubmit({preventDefault(){},currentTarget:el.leadForm})}};
 }
 (async()=>{
@@ -61,7 +61,7 @@ function fixture(mode='demo'){
  const pickIds=v=>g.run('pick(["finance","procurement","hr","legal","service"],Object.fromEntries(QUIZ.map(q=>[q[0],'+v+']))).map(s=>s.id).join()');assert(pickIds(0)!==pickIds(2),pickIds(0)+' = '+pickIds(2));assert.match(pickIds(0),/rfq/);
  // подсказка продукта: шесть наборов ответов, правило ТЗ
  for(const[set,want]of [[{},'Комплекс'],[{owner:0},'Старт'],[{platform:0},'Стандарт'],[{rules:0},'Стандарт'],[{owner:1},'Старт'],[{measure:0},'Старт']]){const v={...Object.fromEntries(qnames.map(k=>[k,2])),...set};assert.equal(g.run('packOf('+JSON.stringify(v)+')[0]'),want,JSON.stringify(set))}
- assert.equal(g.run('QUIZ.length'),10);assert.doesNotMatch(html,/[Пп]акет|быстры[ех] побед|спонсор|[Сс]тейкхолдер/);
+ assert.equal(g.run('QUIZ.length'),10);assert.doesNotMatch(html,/id="catalog"|data-tab="catalog"/);assert.doesNotMatch(html,/[Пп]акет|быстры[ех] побед|спонсор|[Сс]тейкхолдер/);
  // цена продукта: выбор подставляет число, его можно изменить, пустое значение останавливает расчёт
  g.el.pkgName.value='Стандарт';g.el.pkgName.onchange();assert.equal(g.el.pkg.value,g.run('String(PACK_PRICE["Стандарт"]||0)'));g.el.pkgName.value='';g.el.pkgName.onchange();assert.equal(g.el.pkg.value,'0');
  // счётчик: без номера и без согласия ничего не загружается
