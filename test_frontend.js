@@ -48,8 +48,8 @@ function fixture(mode='demo'){
  assert.match(p3.el.diagNote.innerHTML,/12,5–25/);assert.match(p3.el.diagNote.innerHTML,/Ваши цифры: Закупки/);assert.match(p3.el.diagNote.innerHTML,/Расчёт калькулятора/);
  let body=JSON.parse(p3.run('JSON.stringify(requestBody("Старт"))'));assert.equal(body.case.id,'kp');assert.equal(body.calc.ops[0].values.length,7);assert.equal(body.diagnosis,undefined);
  p3.run('attCase=null;changed()');assert.doesNotMatch(p3.el.diagNote.innerHTML,/Кейс «/);await p3.el.leave.onclick();assert.equal(p3.run('attCalc'),null);assert.equal(p3.el.diagNote.hidden,true);
- // кейсы до регистрации: четыре карточки, выбранный кейс после входа попадает в заявку
- let t=fixture();assert.equal((t.el.teasers.innerHTML.match(/data-case=/g)||[]).length,4);t.el.access.scrollIntoView=()=>{};
+ // кейсы до регистрации: две карточки, выбранный кейс после входа попадает в заявку
+ let t=fixture();assert.equal((t.el.teasers.innerHTML.match(/data-case=/g)||[]).length,2);t.el.access.scrollIntoView=()=>{};
  t.run('attCase={id:"mro",values:CASES.find(c=>c.id==="mro").p.map(q=>q.v),effect:[4.6,6.64]};showDiagNote();showLeadNote()');assert.equal(t.el.leadNote.hidden,false);await t.demoEnter();assert.equal(t.run('currentTab'),'consult');assert.match(t.el.diagNote.innerHTML,/Складские остатки/);await t.el.leave.onclick();assert.equal(t.el.leadNote.hidden,true);await t.demoEnter();assert.equal(t.run('currentTab'),'diagnosis');
  // диагностика без регистрации: виден один сценарий, раздел с расчётом просит доступ, после входа открыто всё
  let g=fixture();g.el.gateDialog.showModal=()=>{g.el.gateDialog.open=true};g.el.gateDialog.close=()=>{g.el.gateDialog.open=false};g.run('startGuest()');assert.equal(g.el.app.hidden,false);
