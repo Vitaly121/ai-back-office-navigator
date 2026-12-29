@@ -9,10 +9,10 @@ function fixture(mode='demo'){
  el.diagnosticOut.innerHTML='INITIAL';
  for(const field of fields){const fieldMarkup=html.match(new RegExp('<input[^>]+id="'+field+'"[^>]+>'))[0];const e=el[field];for(const k of ['value','min','max'])e[k]=fieldMarkup.match(new RegExp(k+'="([^"]+)"'))[1];Object.defineProperty(e,'valueAsNumber',{get(){return this.value===''?NaN:Number(this.value)}})}
  const leadButton=E(),requestButton=E(); const leadFields=Object.fromEntries(['name','company','email','role','consent'].map(k=>[k,E()]));
- const requestFields={interest:E({value:'Мини'}),consent:E()}; const functions=['finance','procurement','hr','legal','service'].map((value,i)=>E({value,checked:false})); const diagFields=Object.fromEntries(qnames.map(k=>[k,E({value:'1'})]));
+ const requestFields={interest:E({value:'Старт'}),consent:E()}; const functions=['finance','procurement','hr','legal','service'].map((value,i)=>E({value,checked:false})); const diagFields=Object.fromEntries(qnames.map(k=>[k,E({value:'1'})]));
  const mkform=(id,fields,button,defaults)=>Object.assign(el[id],{elements:Object.assign(fields,{namedItem:k=>fields[k]}),querySelector:()=>button,reset(){for(const k of Object.keys(defaults))Object.assign(fields[k],defaults[k]);}});
  mkform('leadForm',leadFields,leadButton,Object.fromEntries(Object.keys(leadFields).map(k=>[k,{value:'',checked:false}])));
- mkform('requestForm',requestFields,requestButton,{interest:{value:'Мини'},consent:{checked:false}});
+ mkform('requestForm',requestFields,requestButton,{interest:{value:'Старт'},consent:{checked:false}});
  mkform('diagnosticForm',diagFields,E(),Object.fromEntries(qnames.map(k=>[k,{value:'1'}])));
  const reset=el.diagnosticForm.reset.bind(el.diagnosticForm);el.diagnosticForm.reset=()=>{reset();functions.forEach((f,i)=>f.checked=false)};el.diagnosticForm.requestSubmit=()=>el.diagnosticForm.onsubmit({preventDefault(){}});
  const nodes={'.section':['diagnosis','catalog','calc','consult'].map(id=>Object.assign(el[id],{id})), '[data-tab]':['diagnosis','catalog','calc','consult'].map(tab=>E({dataset:{tab}}))};
@@ -59,7 +59,7 @@ function fixture(mode='demo'){
  {let k=fixture();k.el.gateDialog.showModal=()=>{throw Error('окно')};let seen=0;k.el.access.scrollIntoView=()=>{seen++};k.run('cfg.captcha="key";startGuest();setTab("calc")');assert.equal(seen,1);assert.equal(k.el.landing.hidden,false);assert.equal(k.run('wantTab'),'calc')}
  // ответы меняют подбор: при плохих условиях предлагаются операции, которым не нужны данные и среда
  const pickIds=v=>g.run('pick(["finance","procurement","hr","legal","service"],Object.fromEntries(QUIZ.map(q=>[q[0],'+v+']))).map(s=>s.id).join()');assert(pickIds(0)!==pickIds(2),pickIds(0)+' = '+pickIds(2));assert.match(pickIds(0),/rfq/);
- assert.equal(g.run('levelOf(30)[2]+levelOf(31)[2]+levelOf(61)[2]'),'МиниСтартВнедрение');
+ assert.equal(g.run('levelOf(30)[2]+levelOf(31)[2]+levelOf(61)[2]'),'СтартСтандартКомплекс');
  // первый год с выходом на полное использование за три месяца: месяц из двенадцати теряется целиком
  assert.equal(g.run('Math.round(rampYear({opex:10000,capex:120000,pkg:0},{cash:31680}))'),11*31680-120000-120000);
  // правка ответов снимает старый итог с заявки до нового прохождения

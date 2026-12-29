@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent
 LIMIT = 8192
 SESSION_LIFE = 8 * 3600
 ROLES = {"Руководитель компании", "Финансы", "Закупки", "HR", "Договоры / юристы", "Внутренний сервис", "ИТ / цифровизация", "Другое"}
-INTEREST = {"Мини", "Старт", "Внедрение"}
+INTEREST = {"Старт", "Стандарт", "Комплекс"}
 EMAIL = re.compile(r"^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS leads (
