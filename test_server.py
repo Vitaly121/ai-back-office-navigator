@@ -63,11 +63,21 @@ def run():
             assert req("POST","/api/team/login",{"login":"anna","password":"synthetic-pass-1"},other_origin=True)[0]==403
             status,_,pass_=req("POST","/api/team/login",{"login":"anna","password":"synthetic-pass-1"})
             assert status==200 and pass_.startswith("ai_team=") and "HttpOnly" in pass_ and "SameSite=Strict" in pass_
-            pass_=pass_.split(";")[0];box=lambda:json.loads(req("GET","/api/team/leads",cookie=pass_)[1])
+            pass_=pass_.split(";")[0];box=lambda who=None:json.loads(req("GET","/api/team/leads",cookie=who or pass_)[1])
+            # права: сотрудник видит свои и неназначенные, руководитель все
+            with server.connect(db) as c:server.add_staff(c,"boss","Руководитель Р.","synthetic-pass-2",True);server.add_staff(c,"petr","Пётр П.","synthetic-pass-3")
+            enter=lambda login,pw:req("POST","/api/team/login",{"login":login,"password":pw})[2].split(";")[0]
+            boss,petr=enter("boss","synthetic-pass-2"),enter("petr","synthetic-pass-3")
+            assert box(boss)["manager"] is True and box()["manager"] is False and box()["mail"] is False
+            assert req("POST","/api/team/lead",{"id":1,"stage":"request","owner":"Пётр П."},boss)[0]==200
+            assert len(box(boss)["leads"])==1 and len(box(petr)["leads"])==1 and box()["leads"]==[]
+            assert req("POST","/api/team/touch",{"id":1,"channel":"Звонок","note":"чужая"},pass_)[0]==404 and req("POST","/api/team/forget",{"id":1},pass_)[0]==404
+            assert req("POST","/api/team/mail",{"id":1,"subject":"x","text":"y","material":False},boss)[0]==403
+            assert req("POST","/api/team/lead",{"id":1,"stage":"request","owner":""},boss)[0]==200
             data=box();lead1=data["leads"][0]
             assert data["me"]=="Анна Т." and lead1["stage"]=="request" and lead1["news"] is False and lead1["requests"]==2,lead1
-            assert asked(timing="Позже",phone="+7 (000) 000-00-00",comment="Вопрос",diagnosis={"score":50,"scenarios":["rfq"],"answers":marks})==201
-            lead1=box()["leads"][0];assert lead1["phone"]=="+7 (000) 000-00-00" and lead1["request"]["comment"]=="Вопрос" and lead1["request"]["answers"]==marks and lead1["request"]["scenarios"]==["rfq"]
+            assert asked(timing="Позже",phone="+7 (000) 000-00-00",comment="Вопрос",diagnosis={"score":99,"scenarios":["rfq"],"answers":marks})==201
+            lead1=box()["leads"][0];assert lead1["phone"]=="+7 (000) 000-00-00" and lead1["request"]["comment"]=="Вопрос" and lead1["request"]["score"]==50 and lead1["request"]["answers"]==marks and lead1["request"]["scenarios"]==["rfq"]
             do=lambda action,**k:req("POST","/api/team/"+action,{"id":1,**k},pass_)[0]
             assert do("lead",stage="hack")==400 and do("lead",stage="meeting",next_date="завтра")==400 and do("lead",stage="meeting",owner="Чужой")==400 and do("nothing")==404
             assert do("touch",channel="Голубь",note="x")==400 and do("touch",channel="Звонок",note="")==400
@@ -83,6 +93,9 @@ def run():
             assert req("POST","/api/team/unsubscribe",{"id":2},pass_)[0]==200 and box()["leads"][0]["news"] is False
             assert req("POST","/api/team/forget",{"id":2},pass_)[0]==200 and len(box()["leads"])==1 and req("POST","/api/team/forget",{"id":2},pass_)[0]==404
             assert not json.loads(req("GET","/api/session",cookie=other.split(";")[0])[1])["ok"]
+            # повторная регистрация с той же почтой попадает в прежнюю карточку и не затирает её
+            assert req("POST","/api/lead",{**lead,"email":"DEMO@example.invalid","name":"Другое имя"})[0]==201
+            again=box()["leads"];assert len(again)==1 and again[0]["name"]=="Test" and again[0]["touches"][0]["channel"]=="Регистрация" and "Другое имя" in again[0]["touches"][0]["note"],again
             assert req("POST","/api/team/logout",{},pass_)[0]==200 and req("GET","/api/team/leads",cookie=pass_)[0]==401
             codes=[req("POST","/api/team/login",{"login":"anna","password":"x"})[0] for _ in range(12)];assert codes[-1]==429,codes
             assert req("POST","/api/logout",{},cookie)[0]==200
@@ -118,6 +131,18 @@ def run():
             c.executescript("CREATE TABLE leads(id INTEGER PRIMARY KEY,created INTEGER NOT NULL,name TEXT NOT NULL,company TEXT NOT NULL,email TEXT NOT NULL,role TEXT NOT NULL,consent_version TEXT NOT NULL,contact_consent INTEGER NOT NULL);CREATE TABLE requests(id INTEGER PRIMARY KEY,lead_id INTEGER,created INTEGER NOT NULL,interest TEXT NOT NULL,consent_version TEXT NOT NULL,consent INTEGER NOT NULL);INSERT INTO leads VALUES(1,1,'A','B','a@example.invalid','HR','v',1),(2,1,'C','D','c@example.invalid','HR','v',1);INSERT INTO requests VALUES(1,1,1,'Мини','v',1);")
         server.init_db(old);server.init_db(old)
         with server.connect(old) as c:assert [(x["id"],x["stage"],x["requests"]) for x in server.team_leads(c)]==[(2,"new",0),(1,"request",1)]
+    # объединение накопленных дублей и сравнение: до 30 компаний скрыто
+    with tempfile.TemporaryDirectory() as d:
+        db=Path(d)/"m.sqlite3";server.init_db(db)
+        with server.connect(db) as c:
+            for i,mail in enumerate(("a@example.invalid","A@example.invalid","b@example.invalid"),1):c.execute("INSERT INTO leads(id,created,name,company,email,role,consent_version,contact_consent,stage,top,owner) VALUES(?,1,'A',?,?,'HR','v',1,?,?,?)",(i,"К"+str(i),mail,"meeting" if i==2 else "new","meeting" if i==2 else "new","Анна" if i==1 else ""))
+            c.execute("INSERT INTO requests(lead_id,created,interest,consent_version,consent) VALUES(2,1,'Старт','v',1)")
+            assert server.merge(c)==1 and server.merge(c)==0
+            rows={x["id"]:x for x in server.team_leads(c)};assert set(rows)=={1,3} and rows[1]["stage"]=="meeting" and rows[1]["owner"]=="Анна" and rows[1]["requests"]==1
+            add=lambda i:(c.execute("INSERT INTO leads(id,created,name,company,email,role,consent_version,contact_consent) VALUES(?,1,'A',?,?,'HR','v',1)",(i,"Комп"+str(i),str(i)+"@example.invalid")),c.execute("INSERT INTO requests(lead_id,created,interest,consent_version,consent,score,answers) VALUES(?,1,'Старт','v',1,?,'{}')",(i,i)))
+            for i in range(10,39):add(i)
+            assert server.bench(c) is None
+            add(39);assert server.bench(c)=={"n":30,"median":24}
     # очистка: удаляется только тот, с кем давно не было ни одного обращения
     with tempfile.TemporaryDirectory() as d:
         db=Path(d)/"p.sqlite3";server.init_db(db);now=int(time.time())

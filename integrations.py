@@ -33,6 +33,8 @@ class Settings:
         self.yougile_url=get("YOUGILE_URL") or "https://yougile.com/api-v2"
         self.captcha_site,self.captcha_secret=get("CAPTCHA_SITE_KEY"),get("CAPTCHA_SERVER_KEY")
         self.captcha_url=CAPTCHA_HOST+"/validate"
+        self.staff_mail=get("STAFF_MAIL")=="1"  # письмо клиенту из карточки, отправляет сотрудник
+        self.metrika=get("METRIKA_ID")  # счётчик загружается только после согласия посетителя
         self.smtp_plain_test=False  # только для тестов на своём компьютере
     @property
     def mail(self):return bool(self.smtp_host)
@@ -44,6 +46,8 @@ class Settings:
         out=[]
         if self.mail and not(self.smtp_user and self.smtp_password and self.mail_from and self.duty):out.append("Почта: нужны SMTP_USER, SMTP_PASSWORD, MAIL_FROM и DUTY_EMAILS.")
         if self.mail and self.smtp_port not in(465,587) and not self.smtp_plain_test:out.append("Почта: порт 465 или 587, без шифрования письма не отправляем.")
+        if self.staff_mail and not self.mail:out.append("Письма из карточки: сначала настройте почту.")
+        if self.metrika and not self.metrika.isdigit():out.append("Яндекс Метрика: номер счётчика состоит только из цифр.")
         if self.confirm and not self.mail:out.append("Письмо клиенту: сначала настройте почту.")
         if self.confirm and not self.captcha:out.append("Письмо клиенту: сначала включите SmartCaptcha, иначе через форму можно слать письма на чужие адреса.")
         if bool(self.yougile_key)!=bool(self.yougile_column):out.append("YouGile: нужны и YOUGILE_KEY, и YOUGILE_COLUMN.")
@@ -77,10 +81,11 @@ def human(settings,token,ip):
     except (ValueError,AttributeError):return True
 
 # ---------- письма
-def send_mail(settings,to,subject,text):
+def send_mail(settings,to,subject,text,auto=True):
     m=EmailMessage();m["From"],m["To"],m["Subject"]=settings.mail_from,", ".join(to),subject
     m["Date"],m["Message-ID"]=formatdate(localtime=True),make_msgid(domain=settings.mail_from.rsplit("@",1)[-1].strip("> "))
-    m["Auto-Submitted"]="auto-generated";m.set_content(text)
+    if auto:m["Auto-Submitted"]="auto-generated"
+    m.set_content(text)
     tls=ssl.create_default_context();tls.minimum_version=ssl.TLSVersion.TLSv1_2
     try:
         if settings.smtp_plain_test:box=smtplib.SMTP(settings.smtp_host,settings.smtp_port,timeout=TIMEOUT)
@@ -109,7 +114,7 @@ def duty_text(a,origin):
 def client_text(a):
     return f"""Здравствуйте!
 
-Мы получили вашу заявку на разбор: пакет «{a['interest']}». Консультант изучит ответы и расчёт и свяжется с вами, чтобы предложить время встречи.
+Мы получили вашу заявку на разбор: продукт «{a['interest']}». Консультант изучит ответы и расчёт и свяжется с вами, чтобы предложить время встречи.
 
 Если вы не отправляли заявку, просто ответьте на это письмо, и мы удалим данные.
 

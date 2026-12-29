@@ -1,5 +1,5 @@
 """Проверка подключений на имитациях почты, CRM и капчи. Настоящие сервисы не вызываются."""
-import contextlib, email, email.policy, functools, http.client, io, json, os, socketserver, subprocess, sys, tempfile, threading, time, urllib.parse
+import contextlib, email, email.policy, functools, http.client, io, json, os, socketserver, subprocess, sys, tempfile, threading, time, types, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import integrations as I, server
@@ -75,6 +75,24 @@ def main():
         with con() as c:assert I.troubles(c)[0]["what"]=="защита форм"
         s.captcha_url="http://127.0.0.1:1/";assert I.human(s,"good","");STATE["captcha"]="ok";s.captcha_url=web+"/validate";assert I.human(s,"good","")
         with con() as c:assert I.troubles(c)==[]
+        # письмо из карточки: только сотрудник, только с согласием на материалы, след в истории
+        db2=Path(d)/"mail.sqlite3";server.init_db(db2);p2=port();m=I.Settings({k:v for k,v in env.items() if "SMTP" in k or "MAIL" in k}|{"AI_FUNNEL_STAFF_MAIL":"1"});m.smtp_plain_test=True;STATE["smtp"]=250;MAILS.clear()
+        assert I.Settings({"AI_FUNNEL_STAFF_MAIL":"1"}).problems() and I.Settings({"AI_FUNNEL_METRIKA_ID":"12<"}).problems()
+        m.metrika="123";conf=types.SimpleNamespace(db=db2,live=True,links=m,secure=False,origin=f"http://127.0.0.1:{p2}",behind_proxy=False,privacy_text="t",privacy_url="u",consent_version="v",wake=threading.Event())
+        with server.connect(db2) as c:
+            server.add_staff(c,"anna","Анна Т.","synthetic-pass-1");server.add_staff(c,"petr","Пётр П.","synthetic-pass-2")
+            c.execute("INSERT INTO leads(created,name,company,email,role,consent_version,contact_consent,owner) VALUES(1,'К','Ф','secret@example.invalid','HR','v',1,'Анна Т.')")
+        web2=ThreadingHTTPServer(("127.0.0.1",p2),server.make_handler(conf));threading.Thread(target=web2.serve_forever,daemon=True).start()
+        def team(action,body,cookie=""):
+            c=http.client.HTTPConnection("127.0.0.1",p2,timeout=4);c.request("POST","/api/team/"+action,json.dumps(body),{"Origin":conf.origin,"Content-Type":"application/json","Cookie":cookie});r=c.getresponse();out=r.status,(r.getheader("Set-Cookie") or "").split(";")[0];r.read();c.close();return out
+        c=http.client.HTTPConnection("127.0.0.1",p2);c.request("GET","/");r=c.getresponse();r.read();assert "mc.yandex.ru" in r.getheader("Content-Security-Policy");c.close()
+        anna,petr=(team("login",{"login":l,"password":w})[1] for l,w in (("anna","synthetic-pass-1"),("petr","synthetic-pass-2")));good={"id":1,"subject":"Встреча","text":"Добрый день!\nПредлагаю время.","material":False}
+        assert team("mail",good)[0]==401 and team("mail",good,petr)[0]==404 and team("mail",{**good,"material":True},anna)[0]==403 and team("mail",{**good,"subject":"a\nBcc: x@example.invalid"},anna)[0]==400 and not MAILS
+        assert team("mail",good,anna)[0]==200 and MAILS[0][0]==["secret@example.invalid"] and "Auto-Submitted" not in MAILS[0][1] and "Предлагаю" in MAILS[0][1].get_content()
+        with server.connect(db2) as c:assert c.execute("SELECT channel,note,author FROM touches").fetchall()==[("Письмо","Отправлено с сайта: Встреча","Анна Т.")]
+        STATE["smtp"]=550;assert team("mail",good,anna)[0]==502;STATE["smtp"]=250
+        assert [team("mail",good,anna)[0] for _ in range(3)]==[200,200,429]
+        web2.shutdown()
         # целиком через сервер: CRM включена, посетитель не ждёт, адрес берём от прокси
         p=port();origin=f"http://127.0.0.1:{p}";here=Path(__file__).resolve().parent;full={**os.environ,"PYTHONDONTWRITEBYTECODE":"1",**{k:v for k,v in env.items() if "YOUGILE" in k}}
         base=[sys.executable,"server.py","--db",str(Path(d)/"live.sqlite3")];live=["serve","--port",str(p),"--live","--local-insecure-test","--behind-proxy","--privacy-text","t","--privacy-url","https://example.invalid/p","--consent-version","v"]

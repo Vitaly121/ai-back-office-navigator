@@ -2,7 +2,7 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const html=fs.readFileSync(__dirname+'/index.html','utf8');const js=html.split('<script>')[1].split('</script>')[0];
 const fields=['qty','before','after','review','adoption','rate','cash','capex','opex'];
-const qnames=['volume','data','platform','owner','measure','skills','integration','quality'];
+const qnames=['volume','data','platform','owner','measure','rules','shadow','skills','integration','quality'];
 function fixture(mode='demo'){
  const E=(a={})=>({...{value:'',checked:false,disabled:false,hidden:false,textContent:'',innerHTML:'',attrs:{},dataset:{},classList:{toggle(){}},addEventListener(){},setAttribute(k,v){this.attrs[k]=v},append(){}},...a});
  const el={};for(const id of html.matchAll(/\bid="([^"]+)"/g))el[id[1]]=E();
@@ -25,7 +25,7 @@ function fixture(mode='demo'){
 }
 (async()=>{
  let f=fixture();assert.equal(f.leadButton.disabled,true);await f.demoEnter();assert.equal(f.el.app.hidden,false);
- f.el.demoAnswers.onclick();assert.equal((f.el.diagnosticOut.innerHTML.match(/class="result-card"/g)||[]).length,3);assert.match(f.el.diagnosticOut.innerHTML,/81%/);
+ f.el.demoAnswers.onclick();assert.equal((f.el.diagnosticOut.innerHTML.match(/class="result-card"/g)||[]).length,3);assert.match(f.el.diagnosticOut.innerHTML,/80%/);
  f.functions.forEach(e=>e.checked=e.value==='legal');f.el.diagnosticForm.requestSubmit();assert.equal((f.el.diagnosticOut.innerHTML.match(/class="result-card"/g)||[]).length,2);assert.doesNotMatch(f.el.diagnosticOut.innerHTML,/Дополнительный пример вне/);
  f.functions.forEach(e=>e.checked=false);f.el.diagnosticForm.requestSubmit();assert.match(f.el.diagError.textContent,/Выберите/);assert.equal(f.el.diagnosticOut.innerHTML,'INITIAL');
  f.run('selectScenario("supplier")');assert.match(f.el.calcResults.innerHTML,/44/);assert.match(f.el.calcResults.innerHTML,/79[\u00a0\u202f ]200/);
@@ -59,7 +59,13 @@ function fixture(mode='demo'){
  {let k=fixture();k.el.gateDialog.showModal=()=>{throw Error('окно')};let seen=0;k.el.access.scrollIntoView=()=>{seen++};k.run('cfg.captcha="key";startGuest();setTab("calc")');assert.equal(seen,1);assert.equal(k.el.landing.hidden,false);assert.equal(k.run('wantTab'),'calc')}
  // ответы меняют подбор: при плохих условиях предлагаются операции, которым не нужны данные и среда
  const pickIds=v=>g.run('pick(["finance","procurement","hr","legal","service"],Object.fromEntries(QUIZ.map(q=>[q[0],'+v+']))).map(s=>s.id).join()');assert(pickIds(0)!==pickIds(2),pickIds(0)+' = '+pickIds(2));assert.match(pickIds(0),/rfq/);
- assert.equal(g.run('levelOf(30)[2]+levelOf(31)[2]+levelOf(61)[2]'),'СтартСтандартКомплекс');
+ // подсказка продукта: шесть наборов ответов, правило ТЗ
+ for(const[set,want]of [[{},'Комплекс'],[{owner:0},'Старт'],[{platform:0},'Стандарт'],[{rules:0},'Стандарт'],[{owner:1},'Старт'],[{measure:0},'Старт']]){const v={...Object.fromEntries(qnames.map(k=>[k,2])),...set};assert.equal(g.run('packOf('+JSON.stringify(v)+')[0]'),want,JSON.stringify(set))}
+ assert.equal(g.run('QUIZ.length'),10);assert.doesNotMatch(html,/[Пп]акет|быстры[ех] побед|спонсор|[Сс]тейкхолдер/);
+ // цена продукта: выбор подставляет число, его можно изменить, пустое значение останавливает расчёт
+ g.el.pkgName.value='Стандарт';g.el.pkgName.onchange();assert.equal(g.el.pkg.value,g.run('String(PACK_PRICE["Стандарт"]||0)'));g.el.pkgName.value='';g.el.pkgName.onchange();assert.equal(g.el.pkg.value,'0');
+ // счётчик: без номера и без согласия ничего не загружается
+ g.run('goal("x")');assert.equal(g.run('statOn'),false);
  // первый год с выходом на полное использование за три месяца: месяц из двенадцати теряется целиком
  assert.equal(g.run('Math.round(rampYear({opex:10000,capex:120000,pkg:0},{cash:31680}))'),11*31680-120000-120000);
  // правка ответов снимает старый итог с заявки до нового прохождения
@@ -70,5 +76,5 @@ function fixture(mode='demo'){
  l.leadFields.name.value='Test';l.leadFields.company.value='Demo';l.leadFields.email.value='demo@example.invalid';l.leadFields.role.value='Финансы';l.leadFields.consent.checked=true;await l.el.leadForm.onsubmit({preventDefault(){},currentTarget:l.el.leadForm});assert.equal(l.el.app.hidden,false);
  l.setLogoutFails(true);await l.el.leave.onclick();assert.equal(l.el.app.hidden,false);assert.match(l.el.logoutError.textContent,/Не удалось/);
  l.requestFields.consent.checked=true;let p=l.el.requestForm.onsubmit({preventDefault(){},currentTarget:l.el.requestForm});assert.equal(l.requestButton.disabled,true);l.setLogoutFails(false);await l.el.leave.onclick();assert.equal(l.el.app.hidden,true);l.requestResolvers[0]();await p;assert.equal(l.el.requestStatus.textContent,'');assert.equal(l.requestButton.disabled,false);
- console.log('PASS: synthetic DOM logic for contact gate, 8-question scoring, scoped recommendations, default/doubled calculator, invalid value handling, logout reset/failure and stale request response. Real browser not exercised by this fixture.');
+ console.log('PASS: synthetic DOM logic for contact gate, 10-question scoring, product hint, scoped recommendations, default/doubled calculator, invalid value handling, logout reset/failure and stale request response. Real browser not exercised by this fixture.');
 })().catch(err=>{console.error(err);process.exit(1)});
